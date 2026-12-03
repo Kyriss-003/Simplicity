@@ -113,7 +113,7 @@ export function FloatingActionFab({
                   padding: variant === 'icon' ? 0 : '8px 16px',
                   width: variant === 'icon' ? 48 : undefined,
                   height: variant === 'icon' ? 48 : undefined,
-                  borderRadius: variant === 'icon' ? Radius.full : Radius.lg,
+                  borderRadius: variant === 'icon' ? Radius.full : Radius.button,
                   backgroundColor: theme.surfaceRaised,
                   border: `1px solid ${ink.border}`,
                   boxShadow: `0 4px 12px ${theme.shadow}`,
@@ -199,7 +199,7 @@ export function FabMenuPreview({ theme, variant }: { theme: Theme; variant: FabV
         width: variant === 'icon' ? 40 : undefined,
         height: variant === 'icon' ? 40 : undefined,
         padding: variant === 'icon' ? 0 : '6px 12px',
-        borderRadius: variant === 'icon' ? Radius.full : Radius.lg,
+        borderRadius: variant === 'icon' ? Radius.full : Radius.button,
         backgroundColor: theme.surfaceRaised,
         border: `1px solid ${ink.border}`,
       }}

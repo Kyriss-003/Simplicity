@@ -12,6 +12,7 @@ import { LIST_WIDTH_MAX, LIST_WIDTH_MIN, type Folder } from '../../types';
 import type { Note } from '../../types';
 import { relativeTime } from '../shared/utils';
 import { ContextMenu, type ContextMenuAction } from '../shared/ContextMenu';
+import { DraggableList } from '../shared/DraggableList';
 import { useInlineRename } from '../../hooks/useInlineRename';
 import { useHorizontalSwipe } from '../../hooks/useHorizontalSwipe';
 import { Editor } from './Editor';
@@ -71,6 +72,7 @@ export function NotesView({
   onDeleteNote,
   onRenameNote,
   onToggleSidebar,
+  onReorderNote,
 }: {
   theme: Theme;
   notes: Note[];
@@ -115,6 +117,8 @@ export function NotesView({
   /** Rename the note with this ID, inline in the list row. */
   onRenameNote?: (noteId: number, title: string) => void;
   onToggleSidebar?: () => void;
+  /** Reorder a note row via drag-and-drop or keyboard nudge. */
+  onReorderNote?: (fromIndex: number, toIndex: number) => void;
 }) {
   const display = selected;
 
@@ -383,7 +387,7 @@ export function NotesView({
             </Text>
           </View>
           <ScrollView
-            contentContainerStyle={{ padding: 8, gap: 8 }}
+            contentContainerStyle={{ padding: 8 }}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
             showsHorizontalScrollIndicator={false}
@@ -393,8 +397,78 @@ export function NotesView({
             <Text style={{ color: theme.textMuted, ...Typography.app.body, textAlign: 'center', marginTop: 24 }}>
               No notes yet.
             </Text>
+          ) : onReorderNote && notes.length > 1 && renamingId === null ? (
+            <DraggableList
+              items={notes}
+              theme={theme}
+              keyOf={(n) => String(n.id)}
+              onReorder={onReorderNote}
+              rowStyle={(index) => ({ paddingBottom: index < notes.length - 1 ? 8 : 0 })}
+              renderItem={(n, _index, handle) => {
+                const active = display?.id === n.id;
+                return (
+                  <View
+                    style={[
+                      styles.listItem,
+                      {
+                        backgroundColor: active ? theme.pillBg : theme.background,
+                        borderColor: active ? theme.accent : theme.border,
+                      },
+                    ]}
+                  >
+                    <View style={styles.dragHandleWrap}>{handle}</View>
+                    <Pressable
+                      onPress={() => {
+                        onSelect(n);
+                        onOpenEditor();
+                      }}
+                      onLongPress={(e) => {
+                        const { pageX, pageY } = e.nativeEvent;
+                        setMenuAnchor({ x: pageX, y: pageY });
+                        setMenuNoteId(n.id);
+                      }}
+                      {...({
+                        onContextMenu: (e: AnchorEvent) => {
+                          e.preventDefault?.();
+                          setMenuAnchor({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
+                          setMenuNoteId(n.id);
+                        },
+                      } as Record<string, unknown>)}
+                      style={[styles.listMain, styles.listMainWithHandle]}
+                      accessibilityRole="button"
+                      accessibilityLabel={n.title}
+                      accessibilityState={{ selected: active }}
+                    >
+                      <Text style={[styles.listTitle, { color: theme.text }]} numberOfLines={1}>
+                        {n.title}
+                      </Text>
+                      <Text style={[styles.listMeta, { color: theme.textMuted }]} numberOfLines={1}>
+                        {relativeTime(n.updatedAt)}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={(e) => {
+                        const { pageX, pageY } = e.nativeEvent;
+                        setMenuAnchor({ x: pageX, y: pageY });
+                        setMenuNoteId(n.id);
+                      }}
+                      style={styles.listMenu}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Options for ${n.title}`}
+                      hitSlop={8}
+                    >
+                      <MaterialCommunityIcons
+                        name="dots-vertical"
+                        size={16}
+                        color={theme.textMuted}
+                      />
+                    </Pressable>
+                  </View>
+                );
+              }}
+            />
           ) : (
-            notes.map((n) => {
+            notes.map((n, index) => {
               const active = display?.id === n.id;
               const isRenaming = renamingId === n.id;
               return (
@@ -402,17 +476,10 @@ export function NotesView({
                   key={n.id}
                   style={[
                     styles.listItem,
+                    index < notes.length - 1 ? { marginBottom: 8 } : null,
                     { backgroundColor: active ? theme.pillBg : 'transparent', borderColor: theme.border },
                   ]}
                 >
-                  {/* The row itself stays pressable and keeps the long-press /
-                      right-click menu; the three-dot button is the visible,
-                      discoverable way into the same menu.
-
-                      While renaming, the pressable is *replaced* rather than
-                      wrapped: nested, a tap meant for the caret would also
-                      fire `onSelect` and swap the open note out from under the
-                      field the user is typing in. */}
                   {isRenaming ? (
                     <View style={styles.listMain}>
                       <TextInput
@@ -435,9 +502,6 @@ export function NotesView({
                     <Pressable
                       onPress={() => {
                         onSelect(n);
-                        // On a phone the list *is* the notebook, so selecting a
-                        // note has to take over the screen — otherwise the tap
-                        // changes state you cannot see and reads as dead.
                         onOpenEditor();
                       }}
                       onLongPress={(e) => {
@@ -468,8 +532,6 @@ export function NotesView({
 
                   <Pressable
                     onPress={(e) => {
-                      // Anchored from the press point rather than a measured
-                      // button rect — the same reasoning as `SelectRow`.
                       const { pageX, pageY } = e.nativeEvent;
                       setMenuAnchor({ x: pageX, y: pageY });
                       setMenuNoteId(n.id);
@@ -659,12 +721,20 @@ const styles = StyleSheet.create({
     borderRadius: Radius.lg,
     borderWidth: 1,
   },
+  dragHandleWrap: {
+    paddingLeft: 4,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   listMain: {
     flex: 1,
     minWidth: 0,
     paddingHorizontal: 12,
     paddingVertical: 12,
     gap: 2,
+  },
+  listMainWithHandle: {
+    paddingLeft: 4,
   },
   listMenu: {
     width: 32,

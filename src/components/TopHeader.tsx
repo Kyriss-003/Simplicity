@@ -1,7 +1,9 @@
 import { useRef, useState } from 'react';
 import { ChevronLeft, ChevronsLeft, ChevronsRight, Menu, MoreVertical, RefreshCw, Search } from 'lucide-react';
+import { useAuthStore } from '../store/useAuthStore';
 import { Layout, Radius, Typography, surfaceTheme, type Theme } from '../theme';
 import { ContextMenu, type ContextMenuAction } from './shared/ContextMenu';
+import { SyncStatusIndicator } from './shared/SyncStatusIndicator';
 
 export function TopHeader({
   theme,
@@ -18,6 +20,7 @@ export function TopHeader({
   isListCollapsed,
   menuActions,
   onUpdateUserName,
+  onOpenSyncConflicts,
 }: {
   theme: Theme;
   isMobile: boolean;
@@ -33,13 +36,22 @@ export function TopHeader({
   isListCollapsed?: boolean;
   menuActions?: ContextMenuAction[];
   onUpdateUserName?: (name: string) => void;
+  onOpenSyncConflicts?: () => void;
 }) {
   const ink = surfaceTheme(theme);
+  const user = useAuthStore((s) => s.user);
+  const openAccountCreation = useAuthStore((s) => s.openAccountCreation);
   const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [localHovered, setLocalHovered] = useState(false);
+  const [hoveredAction, setHoveredAction] = useState<string | null>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const isLocalOnly = user?.provider === 'local';
+  const actionBtnSize = isMobile ? 32 : 36;
+  const actionIconSize = isMobile ? 18 : 19;
+  const navBtnWidth = isMobile ? 36 : 40;
 
   const openMenu = () => {
     const rect = menuBtnRef.current?.getBoundingClientRect();
@@ -62,7 +74,9 @@ export function TopHeader({
 
   const trimmedName = userName.trim();
   const fullGreeting = trimmedName ? `${greetingText}, ${trimmedName}` : greetingText;
-  const greetingType = isMobile ? Typography.app.cardHeader : Typography.app.pageHeader;
+  const greetingType = isMobile
+    ? { ...Typography.app.pageHeader, fontSize: 24, lineHeight: '28px' }
+    : Typography.app.pageHeader;
 
   const startEditingName = () => {
     if (!onUpdateUserName) return;
@@ -76,27 +90,37 @@ export function TopHeader({
   };
 
   return (
-    <header
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: '0 16px',
-        minHeight: Layout.headerHeight,
-        backgroundColor: theme.background,
-        gap: 12,
-        flexShrink: 0,
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 }}>
+    <>
+      <header
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: isMobile ? '0 10px 0 8px' : '0 20px',
+          minHeight: Layout.headerHeight,
+          backgroundColor: theme.background,
+          borderBottom: `1px solid ${theme.border}`,
+          gap: isMobile ? 6 : 12,
+          flexShrink: 0,
+        }}
+      >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: isMobile ? 6 : 12,
+          flex: 1,
+          minWidth: 0,
+        }}
+      >
         {onBack ? (
           <button
             type="button"
             onClick={onBack}
             aria-label="Back"
             style={{
-              width: 44,
-              height: 44,
+              width: navBtnWidth,
+              height: 38,
               borderRadius: Radius.md,
               border: 'none',
               backgroundColor: 'transparent',
@@ -116,8 +140,8 @@ export function TopHeader({
             onClick={onToggleSidebar}
             aria-label="Open sidebar"
             style={{
-              width: 44,
-              height: 44,
+              width: navBtnWidth,
+              height: 38,
               borderRadius: Radius.md,
               border: 'none',
               backgroundColor: 'transparent',
@@ -207,6 +231,8 @@ export function TopHeader({
                   display: '-webkit-box',
                   WebkitLineClamp: 2,
                   WebkitBoxOrient: 'vertical',
+                  overflowWrap: 'break-word',
+                  wordBreak: 'normal',
                   cursor: onUpdateUserName ? 'pointer' : 'default',
                 }}
               >
@@ -238,101 +264,131 @@ export function TopHeader({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'flex-end',
-          gap: 4,
+          gap: isMobile ? 2 : 4,
           ...(showGreeting ? { flexShrink: 0 } : { flex: 1 }),
         }}
       >
-        {onOpenSearch ? (
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            aria-label="Search notes"
-            title="Search notes (Ctrl/⌘ + K)"
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: Radius.md,
-              border: 'none',
-              backgroundColor: 'transparent',
-              color: ink.text,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-            }}
-          >
-            <Search size={20} />
-          </button>
-        ) : null}
+        <SyncStatusIndicator
+          theme={theme}
+          compact={isMobile}
+          onOpenConflicts={onOpenSyncConflicts}
+        />
 
-        {onRefresh ? (
-          <button
-            type="button"
-            onClick={() => void handleRefresh()}
-            disabled={isRefreshing}
-            aria-label={isRefreshing ? 'Refreshing overview' : 'Refresh overview'}
-            title="Refresh overview"
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: Radius.md,
-              border: 'none',
-              backgroundColor: 'transparent',
-              color: ink.text,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: isRefreshing ? 'default' : 'pointer',
-            }}
-          >
-            <RefreshCw size={20} className={isRefreshing ? 'spin-slow' : undefined} />
-          </button>
-        ) : null}
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: isMobile ? 1 : 2,
+          }}
+        >
+          {onOpenSearch ? (
+            <button
+              type="button"
+              onClick={onOpenSearch}
+              onMouseEnter={() => setHoveredAction('search')}
+              onMouseLeave={() => setHoveredAction(null)}
+              aria-label="Search notes"
+              title="Search notes (Ctrl/⌘ + K)"
+              style={{
+                width: actionBtnSize,
+                height: 36,
+                borderRadius: Radius.md,
+                border: 'none',
+                backgroundColor: hoveredAction === 'search' ? ink.pillBg : 'transparent',
+                color: ink.text,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                transition: 'background-color 140ms ease',
+              }}
+            >
+              <Search size={actionIconSize} />
+            </button>
+          ) : null}
 
-        {onToggleList ? (
-          <button
-            type="button"
-            onClick={onToggleList}
-            aria-label={isListCollapsed ? 'Show note list' : 'Hide note list'}
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: Radius.md,
-              border: 'none',
-              backgroundColor: 'transparent',
-              color: ink.text,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-            }}
-          >
-            {isListCollapsed ? <ChevronsRight size={20} /> : <ChevronsLeft size={20} />}
-          </button>
-        ) : null}
+          {onRefresh ? (
+            <button
+              type="button"
+              onClick={() => void handleRefresh()}
+              onMouseEnter={() => setHoveredAction('refresh')}
+              onMouseLeave={() => setHoveredAction(null)}
+              disabled={isRefreshing}
+              aria-label={isRefreshing ? 'Refreshing overview' : 'Refresh overview'}
+              title="Refresh overview"
+              style={{
+                width: actionBtnSize,
+                height: 36,
+                borderRadius: Radius.md,
+                border: 'none',
+                backgroundColor: hoveredAction === 'refresh' && !isRefreshing ? ink.pillBg : 'transparent',
+                color: ink.text,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: isRefreshing ? 'default' : 'pointer',
+                transition: 'background-color 140ms ease',
+              }}
+            >
+              <RefreshCw size={actionIconSize} className={isRefreshing ? 'spin-slow' : undefined} />
+            </button>
+          ) : null}
 
-        {menuActions && menuActions.length > 0 ? (
-          <button
-            ref={menuBtnRef}
-            type="button"
-            onClick={openMenu}
-            aria-label="Page menu"
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: Radius.md,
-              border: 'none',
-              backgroundColor: 'transparent',
-              color: ink.text,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-            }}
-          >
-            <MoreVertical size={20} />
-          </button>
-        ) : null}
+          {onToggleList ? (
+            <button
+              type="button"
+              onClick={onToggleList}
+              onMouseEnter={() => setHoveredAction('list')}
+              onMouseLeave={() => setHoveredAction(null)}
+              aria-label={isListCollapsed ? 'Show note list' : 'Hide note list'}
+              style={{
+                width: actionBtnSize,
+                height: 36,
+                borderRadius: Radius.md,
+                border: 'none',
+                backgroundColor: hoveredAction === 'list' ? ink.pillBg : 'transparent',
+                color: ink.text,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                transition: 'background-color 140ms ease',
+              }}
+            >
+              {isListCollapsed ? (
+                <ChevronsRight size={actionIconSize} />
+              ) : (
+                <ChevronsLeft size={actionIconSize} />
+              )}
+            </button>
+          ) : null}
+
+          {menuActions && menuActions.length > 0 ? (
+            <button
+              ref={menuBtnRef}
+              type="button"
+              onClick={openMenu}
+              onMouseEnter={() => setHoveredAction('menu')}
+              onMouseLeave={() => setHoveredAction(null)}
+              aria-label="Page menu"
+              style={{
+                width: actionBtnSize,
+                height: 36,
+                borderRadius: Radius.md,
+                border: 'none',
+                backgroundColor: hoveredAction === 'menu' ? ink.pillBg : 'transparent',
+                color: ink.text,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                transition: 'background-color 140ms ease',
+              }}
+            >
+              <MoreVertical size={actionIconSize} />
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <ContextMenu
@@ -343,5 +399,55 @@ export function TopHeader({
         theme={theme}
       />
     </header>
+      {isLocalOnly ? (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: showGreeting ? 'flex-start' : 'center',
+            padding: showGreeting
+              ? `6px 20px 2px ${showSidebarToggle && !onBack ? (isMobile ? 42 : 62) : isMobile ? 10 : 20}px`
+              : '6px 16px 2px 16px',
+            backgroundColor: theme.background,
+            flexShrink: 0,
+          }}
+        >
+          <button
+            type="button"
+            onClick={openAccountCreation}
+            onMouseEnter={() => setLocalHovered(true)}
+            onMouseLeave={() => setLocalHovered(false)}
+            title="Local workspace — click to create an account and sync"
+            aria-label="Local workspace. Click to create an account"
+            style={{
+              height: 22,
+              padding: '0 8px',
+              borderRadius: Radius.button,
+              border: `1px solid ${localHovered ? theme.border : 'transparent'}`,
+              backgroundColor: localHovered ? ink.pillBg : 'transparent',
+              color: localHovered ? ink.text : ink.textMuted,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              cursor: 'pointer',
+              transition: 'background-color 140ms ease, color 140ms ease, border-color 140ms ease',
+            }}
+          >
+            <span
+              style={{
+                fontFamily: "var(--font-mono, 'Space Mono', monospace)",
+                fontSize: 10.5,
+                letterSpacing: '0.1em',
+                textTransform: 'uppercase',
+                lineHeight: '16px',
+                color: 'inherit',
+              }}
+            >
+              Local Workspace · Sign in to sync
+            </span>
+          </button>
+        </div>
+      ) : null}
+    </>
   );
 }

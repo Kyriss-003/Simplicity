@@ -35,6 +35,7 @@ const KEY_FAB_VARIANT = 'fab_variant';
 const KEY_TITLES = 'section_titles';
 const KEY_LIST_WIDTH = 'notes_list_width';
 const KEY_DISPLAY_NAME = 'display_name';
+export const KEY_NOTE_ORDER = 'note_order';
 
 /**
  * `ACCENT_NAMES` is imported from `theme`, never redeclared. A local copy was
@@ -83,6 +84,8 @@ export interface PrefsState {
   showSectionTitles: boolean;
   /** The name shown in the greeting; empty until the user sets one. */
   displayName: string;
+  /** Custom manual order of note UUIDs, set by drag-reordering the note list. */
+  noteOrder: string[];
 
   /** Load persisted preferences. Safe to call more than once. */
   initialize: () => Promise<void>;
@@ -117,6 +120,8 @@ export interface PrefsState {
   reorderSections: (from: number, to: number) => void;
   /** Set one General-section behaviour flag. */
   setBehaviour: (key: BehaviourKey, value: boolean) => void;
+  /** Persist a custom note list order (array of note UUIDs). */
+  setNoteOrder: (order: string[]) => void;
   /** Restore the default visibility and order. */
   resetLayout: () => void;
 }
@@ -142,6 +147,7 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
   fabVariant: 'iconLabel',
   showSectionTitles: true,
   displayName: '',
+  noteOrder: [],
   ...DEFAULT_BEHAVIOUR,
 
   initialize: async () => {
@@ -160,6 +166,7 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
         fabVariant: parseFabVariant(stored[KEY_FAB_VARIANT]),
         showSectionTitles: parseShowSectionTitles(stored[KEY_TITLES]),
         displayName: stored[KEY_DISPLAY_NAME] ?? '',
+        noteOrder: parseNoteOrder(stored[KEY_NOTE_ORDER]),
         ...parseBehaviour(stored[KEY_GENERAL]),
         ready: true,
       });
@@ -267,6 +274,20 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
     };
     set(next);
     void write({ [KEY_GENERAL]: JSON.stringify(next) });
+  },
+
+  setNoteOrder: (order) => {
+    const seen = new Set<string>();
+    const deduped: string[] = [];
+    for (const id of order) {
+      const trimmed = id.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        deduped.push(trimmed);
+      }
+    }
+    set({ noteOrder: deduped });
+    void write({ [KEY_NOTE_ORDER]: JSON.stringify(deduped) });
   },
 
   resetLayout: () => {
@@ -427,4 +448,26 @@ function parseFabVariant(raw: string | undefined): FabVariant {
  */
 function parseShowSectionTitles(raw: string | undefined): boolean {
   return raw !== 'false';
+}
+
+export function parseNoteOrder(raw: string | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === 'string') {
+        const trimmed = item.trim();
+        if (trimmed && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          out.push(trimmed);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }

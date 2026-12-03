@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Radius, Typography, surfaceTheme, type Theme } from '../../theme';
 import {
+  Archive,
+  ArchiveRestore,
   Calendar,
   Check,
   ChevronRight,
@@ -11,6 +13,7 @@ import {
   FilePlus2,
   FolderInput,
   FolderPlus,
+  Keyboard,
   LayoutGrid,
   LayoutTemplate,
   Pencil,
@@ -47,6 +50,10 @@ export function renderActionIcon(iconName: string | undefined, color: string, si
     case 'folder-move-outline':
     case 'file-move-outline':
       return <FolderInput size={size} color={color} />;
+    case 'archive-outline':
+      return <Archive size={size} color={color} />;
+    case 'archive-restore-outline':
+      return <ArchiveRestore size={size} color={color} />;
     case 'content-duplicate':
     case 'content-copy':
       return <Copy size={size} color={color} />;
@@ -68,6 +75,8 @@ export function renderActionIcon(iconName: string | undefined, color: string, si
       return <Save size={size} color={color} />;
     case 'check':
       return <Check size={size} color={color} />;
+    case 'keyboard':
+      return <Keyboard size={size} color={color} />;
     case 'chevron-right':
       return <ChevronRight size={size} color={color} />;
     default:

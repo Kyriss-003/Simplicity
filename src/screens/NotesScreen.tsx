@@ -1,5 +1,5 @@
 import type { Theme } from '../theme';
-import type { Note, NoteTemplate, NotesLayout } from '../types';
+import type { Folder, Note, NoteTemplate, NotesLayout } from '../types';
 import type { AutoSaveStatus } from '../hooks/useNoteAutoSave';
 import { NotesView } from '../components/notes/NotesView';
 import type { NoteTab } from '../components/notes/NoteTabs';
@@ -27,6 +27,7 @@ export function NotesScreen(props: {
   onContentChange: (text: string) => void;
   onDelete: () => void;
   saveStatus?: AutoSaveStatus;
+  lastSavedAt?: number | null;
   onSaveNow?: () => void;
   onMoveNote?: (noteId: number) => void;
   onDuplicateNote?: (noteId: number) => void;
@@ -48,6 +49,16 @@ export function NotesScreen(props: {
     template: NoteTemplate
   ) => Promise<void> | void;
   insertRequest?: { seq: number; text: string } | null;
+  onOpenSyncConflicts?: () => void;
+  onReorderNote?: (fromId: number, toId: number, position: 'before' | 'after') => void;
+  onOpenShortcuts?: () => void;
+  folders?: Folder[];
+  isArchiveView?: boolean;
+  archivedCount?: number;
+  onArchiveNote?: (noteId: number) => void;
+  onRestoreNote?: (noteId: number) => void;
+  onOpenArchive?: () => void;
+  onExitArchive?: () => void;
 }) {
   return <NotesView {...props} />;
 }

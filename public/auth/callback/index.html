@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Signing in to Simplicity…</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #000000;
+        color: #f5f5f5;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .card {
+        max-width: 340px;
+        padding: 24px;
+        text-align: center;
+        font-size: 14px;
+        line-height: 20px;
+        color: #a1a1aa;
+      }
+      .title {
+        color: #ffffff;
+        font-size: 16px;
+        font-weight: 600;
+        margin-bottom: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="title" id="title">Completing sign-in…</div>
+      <div id="status">Returning you to Simplicity.</div>
+      <button
+        id="close-btn"
+        type="button"
+        style="display:none;margin-top:16px;padding:8px 16px;border-radius:4px;border:1px solid #3f3f46;background:#18181b;color:#f5f5f5;font-size:13px;cursor:pointer;"
+      >
+        Close window
+      </button>
+    </div>
+    <script>
+      (function () {
+        var searchParams = new URLSearchParams(window.location.search);
+        var hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+
+        var code = searchParams.get('code');
+        var flowId = searchParams.get('sb_flow_id');
+        var accessToken = hashParams.get('access_token');
+        var refreshToken = hashParams.get('refresh_token');
+        var error = searchParams.get('error') || hashParams.get('error');
+        var errorDescription =
+          searchParams.get('error_description') || hashParams.get('error_description');
+
+        var payload = {
+          type: 'SIMPLICITY_OAUTH_CALLBACK',
+          code: code,
+          flowId: flowId,
+          accessToken: accessToken,
+          refreshToken: refreshToken,
+          error: error,
+          errorDescription: errorDescription,
+          timestamp: Date.now(),
+        };
+
+        var titleEl = document.getElementById('title');
+        var statusEl = document.getElementById('status');
+        var closeBtn = document.getElementById('close-btn');
+
+        function showStatus() {
+          if (error || errorDescription) {
+            if (titleEl) titleEl.textContent = 'Sign-in could not be completed';
+            if (statusEl) {
+              statusEl.textContent =
+                errorDescription || error || 'Please close this window and try again.';
+            }
+          } else {
+            if (titleEl) titleEl.textContent = 'Signed in';
+            if (statusEl) statusEl.textContent = 'You can close this window and return to Simplicity.';
+          }
+          if (closeBtn) {
+            closeBtn.style.display = 'inline-block';
+            closeBtn.onclick = function () {
+              try {
+                window.close();
+              } catch (e) {
+                // ignore
+              }
+            };
+          }
+        }
+
+        function broadcastPayload() {
+          try {
+            if (typeof BroadcastChannel !== 'undefined') {
+              var channel = new BroadcastChannel('simplicity_oauth_callback');
+              channel.postMessage(payload);
+              window.setTimeout(function () {
+                try {
+                  channel.close();
+                } catch (e) {
+                  // ignore
+                }
+              }, 250);
+            }
+          } catch (e) {
+            // ignore BroadcastChannel errors
+          }
+
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem('simplicity_oauth_callback_payload', JSON.stringify(payload));
+              window.setTimeout(function () {
+                try {
+                  localStorage.removeItem('simplicity_oauth_callback_payload');
+                } catch (e) {
+                  // ignore cleanup errors
+                }
+              }, 5000);
+            }
+          } catch (e) {
+            // ignore localStorage errors
+          }
+        }
+
+        var hasOpener = false;
+        try {
+          hasOpener = Boolean(window.opener && !window.opener.closed);
+        } catch (e) {
+          hasOpener = false;
+        }
+
+        var isSameTab = false;
+        try {
+          if (typeof sessionStorage !== 'undefined') {
+            isSameTab = sessionStorage.getItem('simplicity_oauth_same_tab') === '1';
+            if (isSameTab) {
+              sessionStorage.removeItem('simplicity_oauth_same_tab');
+            }
+          }
+        } catch (e) {
+          isSameTab = false;
+        }
+
+        var isEmbedded = false;
+        try {
+          isEmbedded = window.self !== window.top;
+        } catch (e) {
+          isEmbedded = true;
+        }
+
+        // Only redirect to `/` if this was explicitly initiated as a top-level same-tab redirect
+        // (never redirect a popup window to `/`, even if COOP cleared window.opener / window.name).
+        if (isSameTab && !hasOpener && !isEmbedded && window.name !== 'simplicity_google_oauth') {
+          window.location.replace('/' + window.location.search + window.location.hash);
+          return;
+        }
+
+        if (hasOpener) {
+          try {
+            window.opener.postMessage(payload, '*');
+          } catch (e) {
+            // ignore postMessage errors
+          }
+        }
+        broadcastPayload();
+        showStatus();
+
+        window.setTimeout(function () {
+          try {
+            window.close();
+          } catch (e) {
+            // ignore close errors
+          }
+        }, 350);
+      })();
+    </script>
+  </body>
+</html>

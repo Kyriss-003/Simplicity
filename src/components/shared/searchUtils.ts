@@ -122,7 +122,7 @@ export function searchLocalNotesAndFolders(
         key: `note:${note.id}`,
         kind: 'note',
         label: title,
-        sublabel: folderLabel,
+        sublabel: note.isArchived ? `Archived · ${folderLabel}` : folderLabel,
         snippet,
         updatedLabel: relativeTime(note.updatedAt),
         matchReason:

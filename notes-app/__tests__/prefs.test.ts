@@ -27,6 +27,7 @@ const resetStore = () =>
     listWidth: LIST_WIDTH_DEFAULT,
     layout: { ...DEFAULT_LAYOUT },
     order: [...DEFAULT_ORDER],
+    noteOrder: [],
     confirmDelete: true,
     openNewNote: true,
   });
@@ -414,3 +415,27 @@ describe('create button menu', () => {
     expect(usePrefsStore.getState().fabVariant).toBe('iconLabel');
   });
 });
+
+describe('note order', () => {
+  it('defaults to an empty custom note order', async () => {
+    await usePrefsStore.getState().initialize();
+    expect(usePrefsStore.getState().noteOrder).toEqual([]);
+  });
+
+  it('persists and deduplicates custom note UUID order', async () => {
+    await usePrefsStore.getState().initialize();
+    usePrefsStore.getState().setNoteOrder(['uuid-2', 'uuid-1', 'uuid-2', '']);
+    expect(usePrefsStore.getState().noteOrder).toEqual(['uuid-2', 'uuid-1']);
+
+    resetStore();
+    await usePrefsStore.getState().initialize();
+    expect(usePrefsStore.getState().noteOrder).toEqual(['uuid-2', 'uuid-1']);
+  });
+
+  it('falls back cleanly when stored note_order is corrupt', async () => {
+    await new PrefsRepository().set('note_order', '{bad json');
+    await usePrefsStore.getState().initialize();
+    expect(usePrefsStore.getState().noteOrder).toEqual([]);
+  });
+});
+

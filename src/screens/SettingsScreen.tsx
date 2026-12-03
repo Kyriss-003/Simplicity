@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -9,9 +9,11 @@ import {
   Download,
   HelpCircle,
   Keyboard,
+  LogIn,
   LogOut,
   Menu,
   Palette,
+  RefreshCw,
   SlidersHorizontal,
   Upload,
   User,
@@ -19,7 +21,9 @@ import {
 import { DockVariantPreview } from '../components/CapsuleSwitcher';
 import { FabMenuPreview } from '../components/FloatingActionFab';
 import { SECTION_COPY } from '../components/overview/CustomizeOverview';
+import { buildShortcutGroups } from '../components/shared/KeyboardShortcutsModal';
 import { ToggleSwitch } from '../components/shared/ToggleSwitch';
+import { subscribeSyncState, syncNow, type CloudSyncSnapshot } from '../db/supabaseSync';
 import { useAuthStore } from '../store/useAuthStore';
 import { useNoteStore } from '../store/useNoteStore';
 import { usePrefsStore, type BehaviourKey } from '../store/usePrefsStore';
@@ -97,14 +101,6 @@ const BEHAVIOUR_ROWS: { key: BehaviourKey; label: string; hint: string }[] = [
   },
 ];
 
-const SHORTCUT_ITEMS: { keys: string; label: string; detail: string }[] = [
-  { keys: 'Ctrl / ⌘ + K', label: 'Quick search', detail: 'Jump directly to the sidebar search field.' },
-  { keys: 'Esc', label: 'Close overlay or menu', detail: 'Dismiss active dialogs, context menus, or search.' },
-  { keys: 'Right-click', label: 'Context actions', detail: 'Rename, move, duplicate, or delete notes and folders.' },
-  { keys: '[ ] * ` >', label: 'Auto-pairs & markdown', detail: 'Matching brackets/quotes close automatically while typing.' },
-  { keys: 'Ctrl + Drag / Scroll', label: 'Resize & pan', detail: 'Drag sidebar or note list borders; scroll horizontally on note cards.' },
-];
-
 export const SettingsScreen = forwardRef<
   SettingsHandle,
   {
@@ -112,13 +108,19 @@ export const SettingsScreen = forwardRef<
     isMobile: boolean;
     onExportData: () => Promise<boolean>;
     onOpenPortability?: (tab: 'export' | 'import') => void;
+    onOpenShortcuts?: () => void;
   }
->(function SettingsScreen({ theme, isMobile, onExportData, onOpenPortability }, ref) {
+>(function SettingsScreen(
+  { theme, isMobile, onExportData, onOpenPortability, onOpenShortcuts },
+  ref
+) {
   const ink = surfaceTheme(theme);
+  const shortcutGroups = useMemo(() => buildShortcutGroups(), []);
   const [section, setSection] = useState<SettingsSection>('preference');
   const [mobileDetail, setMobileDetail] = useState(false);
 
   const user = useAuthStore((s) => s.user);
+  const supabaseEnabled = useAuthStore((s) => s.supabaseEnabled);
   const signOut = useAuthStore((s) => s.signOut);
   const notes = useNoteStore((s) => s.notes);
   const folders = useNoteStore((s) => s.folders);
@@ -153,6 +155,11 @@ export const SettingsScreen = forwardRef<
   const [nameDraft, setNameDraft] = useState(displayName || user?.fullName || '');
   const [exportStatus, setExportStatus] = useState<'idle' | 'done'>('idle');
   const [diagCopied, setDiagCopied] = useState(false);
+  const [syncState, setSyncState] = useState<CloudSyncSnapshot | null>(null);
+
+  useEffect(() => {
+    return subscribeSyncState(setSyncState);
+  }, []);
 
   useEffect(() => {
     setNameDraft(displayName || user?.fullName || '');
@@ -291,10 +298,47 @@ export const SettingsScreen = forwardRef<
       <div style={cardStyle}>
         <div style={{ ...Typography.app.bodyStrong, color: ink.text }}>Workspace Data</div>
         <div style={{ ...Typography.app.caption, color: ink.textMuted }}>
-          Stored locally in this browser ({totalNotes} notes, {folders.length} folders).
+          {supabaseEnabled && syncState?.userId
+            ? `Synced with Supabase (${totalNotes} notes, ${folders.length} folders, events, templates, tasks, and preferences).`
+            : user?.provider === 'local'
+              ? supabaseEnabled
+                ? `Local-only mode — stored in this browser (${totalNotes} notes, ${folders.length} folders). Sign in anytime to sync your notes with Supabase.`
+                : `Local-only mode — stored in this browser (${totalNotes} notes, ${folders.length} folders).`
+              : `Stored locally in this browser (${totalNotes} notes, ${folders.length} folders). Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable Supabase cloud sync.`}
         </div>
+        {syncState?.lastError ? (
+          <div style={{ ...Typography.app.caption, color: ink.error }}>{syncState.lastError}</div>
+        ) : null}
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+          {supabaseEnabled && syncState?.userId ? (
+            <button
+              type="button"
+              onClick={() => void syncNow()}
+              disabled={syncState.status === 'syncing'}
+              style={{
+                height: 44,
+                padding: '0 16px',
+                borderRadius: Radius.button,
+                border: `1px solid ${ink.border}`,
+                backgroundColor: ink.pillBg,
+                color: ink.text,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                cursor: 'pointer',
+                ...Typography.app.bodyStrong,
+              }}
+            >
+              <RefreshCw
+                size={16}
+                color={theme.accent}
+                className={syncState.status === 'syncing' ? 'spin-slow' : undefined}
+              />
+              <span>{syncState.status === 'syncing' ? 'Syncing…' : 'Sync with Supabase'}</span>
+            </button>
+          ) : null}
+
           <button
             type="button"
             onClick={() => void handleExport()}
@@ -362,26 +406,49 @@ export const SettingsScreen = forwardRef<
             </>
           ) : null}
 
-          <button
-            type="button"
-            onClick={signOut}
-            style={{
-              height: 44,
-              padding: '0 16px',
-              borderRadius: Radius.button,
-              border: `1px solid ${ink.border}`,
-              backgroundColor: 'transparent',
-              color: ink.error,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 8,
-              cursor: 'pointer',
-              ...Typography.app.bodyStrong,
-            }}
-          >
-            <LogOut size={16} />
-            <span>Sign out</span>
-          </button>
+          {user?.provider === 'local' ? (
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              style={{
+                height: 44,
+                padding: '0 16px',
+                borderRadius: Radius.button,
+                border: 'none',
+                backgroundColor: theme.accent,
+                color: theme.accentText,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                cursor: 'pointer',
+                ...Typography.app.bodyStrong,
+              }}
+            >
+              <LogIn size={16} />
+              <span>{supabaseEnabled ? 'Sign in to sync' : 'Switch workspace mode'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              style={{
+                height: 44,
+                padding: '0 16px',
+                borderRadius: Radius.button,
+                border: `1px solid ${ink.border}`,
+                backgroundColor: 'transparent',
+                color: ink.error,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                cursor: 'pointer',
+                ...Typography.app.bodyStrong,
+              }}
+            >
+              <LogOut size={16} />
+              <span>Sign out</span>
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -750,38 +817,111 @@ export const SettingsScreen = forwardRef<
   );
 
   const renderShortcuts = () => (
-    <div style={cardStyle}>
-      {SHORTCUT_ITEMS.map((item, idx) => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {onOpenShortcuts ? (
         <div
-          key={item.keys}
           style={{
-            display: 'flex',
+            ...cardStyle,
+            flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 12,
-            minHeight: 52,
-            paddingBottom: idx < SHORTCUT_ITEMS.length - 1 ? 10 : 0,
-            borderBottom: idx < SHORTCUT_ITEMS.length - 1 ? `1px solid ${ink.border}` : 'none',
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ ...Typography.app.bodyStrong, color: ink.text }}>{item.label}</div>
-            <div style={{ ...Typography.app.caption, color: ink.textMuted }}>{item.detail}</div>
+            <div style={{ ...Typography.app.bodyStrong, color: ink.text }}>Quick reference</div>
+            <div style={{ ...Typography.app.caption, color: ink.textMuted }}>
+              Open the floating shortcuts sheet from any screen with ? or Ctrl / ⌘ + /.
+            </div>
           </div>
-          <span
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
             style={{
-              padding: '4px 10px',
-              borderRadius: Radius.md,
-              backgroundColor: ink.pillBg,
+              height: 36,
+              padding: '0 12px',
+              borderRadius: Radius.button,
               border: `1px solid ${ink.border}`,
+              backgroundColor: ink.pillBg,
               color: ink.text,
-              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-              fontSize: 12,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              cursor: 'pointer',
               flexShrink: 0,
+              ...Typography.app.captionStrong,
             }}
           >
-            {item.keys}
-          </span>
+            <Keyboard size={14} color={theme.accent} />
+            <span>Open modal</span>
+          </button>
+        </div>
+      ) : null}
+
+      {shortcutGroups.map((group) => (
+        <div key={group.title} style={cardStyle}>
+          <div
+            style={{
+              ...Typography.app.captionStrong,
+              color: theme.accent,
+              textTransform: 'uppercase',
+              letterSpacing: 0.6,
+            }}
+          >
+            {group.title}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            {group.items.map((item, idx) => (
+              <div
+                key={`${group.title}-${item.label}`}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  minHeight: 48,
+                  paddingTop: idx > 0 ? 10 : 0,
+                  paddingBottom: idx < group.items.length - 1 ? 10 : 0,
+                  borderBottom: idx < group.items.length - 1 ? `1px solid ${ink.border}` : 'none',
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ ...Typography.app.bodyStrong, color: ink.text }}>{item.label}</div>
+                  <div style={{ ...Typography.app.caption, color: ink.textMuted }}>{item.detail}</div>
+                </div>
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    flexShrink: 0,
+                    flexWrap: 'wrap',
+                    justifyContent: 'flex-end',
+                  }}
+                >
+                  {item.keys.map((keyCap, keyIdx) => (
+                    <kbd
+                      key={`${item.label}-${keyIdx}`}
+                      style={{
+                        padding: '3px 7px',
+                        borderRadius: Radius.sm,
+                        backgroundColor: ink.pillBg,
+                        border: `1px solid ${ink.border}`,
+                        color: ink.text,
+                        fontFamily:
+                          'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                        fontSize: 11.5,
+                        lineHeight: '16px',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {keyCap}
+                    </kbd>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       ))}
     </div>

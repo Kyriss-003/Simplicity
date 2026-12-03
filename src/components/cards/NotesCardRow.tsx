@@ -9,6 +9,7 @@ import { ContextMenu, type ContextMenuAction } from '../shared/ContextMenu';
 export interface NoteCardActions {
   onRename: (id: number, title: string) => void;
   onMove: (id: number) => void;
+  onArchive?: (id: number) => void;
   onDuplicate: (id: number) => void;
   onDelete: (id: number) => void;
   onCopyContent: (id: number) => void;
@@ -104,6 +105,15 @@ export function NotesCardRow({
               },
             },
             { label: 'Move to folder', iconName: 'folder-move-outline', onPress: () => actions.onMove(menuNoteId) },
+            ...(actions.onArchive
+              ? [
+                  {
+                    label: 'Move to Archive',
+                    iconName: 'archive-outline',
+                    onPress: () => actions.onArchive?.(menuNoteId),
+                  },
+                ]
+              : []),
             { label: 'Duplicate', iconName: 'content-duplicate', onPress: () => actions.onDuplicate(menuNoteId) },
             { label: 'Copy content', iconName: 'content-copy', onPress: () => actions.onCopyContent(menuNoteId) },
             {

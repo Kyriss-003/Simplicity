@@ -1,4 +1,4 @@
-﻿import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import * as SecureStore from 'expo-secure-store';
 import { AppState, Platform } from 'react-native';
 import 'react-native-url-polyfill/auto';
@@ -62,7 +62,8 @@ export function getSupabase(): SupabaseClient {
         storageKey: SESSION_KEY,
         persistSession: true,
         autoRefreshToken: true,
-        detectSessionInUrl: true,
+        detectSessionInUrl: Platform.OS === 'web',
+        flowType: 'pkce',
       },
     });
     if (Platform.OS !== 'web') {

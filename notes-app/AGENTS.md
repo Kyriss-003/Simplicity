@@ -1,4 +1,4 @@
-﻿# Simplicity — notes-app
+# Simplicity — notes-app
 
 **Core stack**: Expo SDK 57 · RN 0.86.3 · React 19.2.3 · TypeScript 6.0 (strict).  
 **State**: Zustand 5. **Storage**: `expo-sqlite` (native) / `localStorage` (web).  
@@ -63,8 +63,9 @@ One day, one list. Hour timeline gone; month grid is a popover under the date he
 - **Web: `wa-sqlite.wasm`**: Metro needs `wasm` in `assetExts` (already in `metro.config.js`).
 - **`RNW traps**: `selection` prop applied in `useLayoutEffect` keyed on object identity. `onPress` is native click; right-click fires only `contextMenu`. `focusable` deprecated on web, use `tabIndex`.
 - **No Pin/Favourite**: needs a `pinned` column + migration. No UI without it.
-- **Supabase is not integrated** — `uuid`/`is_synced` are unused scaffolding.
+- **Supabase**: Optional integration exists in `src/lib/supabase.ts`, `src/lib/auth.ts`, and `supabase/migrations/`; offline-first SQLite remains the local source of truth.
 - `expo-modules-core` is an explicit devDependency for `jest-expo` hoisting. Do not remove.
 - **No component/render tests** — Jest cannot see gestures, animations, or DOM paths.
 - **Editor roadmap**: CodeMirror 6 in a WebView is deferred until a device test setup exists.
 - **Settings**: Not in `DOCK_SCREENS` — hides dock and FAB. Own `SettingsNav` with search. Narrow = drill-down; wide = vertical rail + content.
+- **TopHeader & Overview mobile behaviour**: `TopHeader.tsx` compacts mobile padding/gaps and right-side icon buttons (`34x36px`, `18px` icons) to preserve space for the greeting + user name. `OverviewScreen.tsx` gates native pull-to-refresh (`RefreshControl`) on `Platform.OS === 'android' || Platform.OS === 'ios'` (never web). See root `/agent.md` for full cross-platform (`Android`, `Windows`, `Linux`, `Web`) and web-app documentation.

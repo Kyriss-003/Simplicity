@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   Bold,
   BookOpen,
   Check,
   ChevronDown,
   Code,
   Code2,
-  Columns2,
   FilePlus2,
   Heading1,
   Heading2,
   Heading3,
   Highlighter,
   Italic,
+  Keyboard,
   LayoutTemplate,
   Link2,
   List,
@@ -21,7 +23,6 @@ import {
   Minus,
   MoreVertical,
   Pencil,
-  Pin,
   Quote,
   Strikethrough,
   Table2,
@@ -38,7 +39,9 @@ import type { Note, NoteTemplate } from '../../types';
 import type { AutoSaveStatus } from '../../hooks/useNoteAutoSave';
 import { copyToClipboard, deriveTitle } from '../../utils';
 import { ContextMenu, type ContextMenuAction } from '../shared/ContextMenu';
+import { KeyboardShortcutsModal } from '../shared/KeyboardShortcutsModal';
 import { applyAutoPair, stepOverCaret } from './autoPairs';
+import { EditorSaveIndicator } from './EditorSaveIndicator';
 import { LiveMarkdownTextarea } from './LiveMarkdownTextarea';
 import { MarkdownReadView } from './MarkdownReadView';
 import { TemplatePreviewModal, type PreviewDefaultAction } from './TemplatePreviewModal';
@@ -90,6 +93,14 @@ const TOOLBAR_GROUPS: { key: FormatAction; label: string; shortcut?: string }[][
   ],
 ];
 
+const FOOTER_HINT_SHORTCUTS: ReadonlyArray<{ keys: string; label: string }> = [
+  { keys: '⌘B', label: 'Bold' },
+  { keys: '⌘I', label: 'Italic' },
+  { keys: '⌘E', label: 'Code' },
+  { keys: '⌘S', label: 'Save' },
+  { keys: '/template', label: 'Templates' },
+];
+
 function renderFormatIcon(key: FormatAction, color: string) {
   switch (key) {
     case 'h1':
@@ -133,20 +144,31 @@ export function Editor({
   onContentChange,
   onDelete,
   onTogglePin,
+  onArchive,
+  onRestore,
+  archiveFolderLabel,
   saveStatus = 'idle',
+  lastSavedAt = null,
   onSaveNow,
+  onOpenSyncConflicts,
   templates = [],
   onOpenTemplates,
   onCreateNoteFromTemplate,
   insertRequest,
+  onOpenShortcuts,
 }: {
   note: Note;
   theme: Theme;
   onContentChange: (text: string) => void;
   onDelete: () => void;
   onTogglePin?: () => void;
+  onArchive?: () => void;
+  onRestore?: () => void;
+  archiveFolderLabel?: string;
   saveStatus?: AutoSaveStatus;
+  lastSavedAt?: number | null;
   onSaveNow?: () => void;
+  onOpenSyncConflicts?: () => void;
   templates?: NoteTemplate[];
   onOpenTemplates?: (opts?: {
     initialView?: 'browse' | 'create' | 'saveNote';
@@ -160,10 +182,12 @@ export function Editor({
     template: NoteTemplate
   ) => Promise<void> | void;
   insertRequest?: { seq: number; text: string } | null;
+  onOpenShortcuts?: () => void;
 }) {
   const ink = surfaceTheme(theme);
   const [content, setContent] = useState(note.content);
   const lastNoteIdRef = useRef(note.id);
+  const lastPropContentRef = useRef(note.content);
   const rootRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const templateBtnRef = useRef<HTMLButtonElement>(null);
@@ -173,6 +197,9 @@ export function Editor({
   const [copiedNote, setCopiedNote] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [hoveredTool, setHoveredTool] = useState<FormatAction | null>(null);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showFooterHints, setShowFooterHints] = useState(true);
+  const [compactSaveIndicator, setCompactSaveIndicator] = useState(false);
 
   const [templateMenuAnchor, setTemplateMenuAnchor] = useState<{
     left: number;
@@ -196,11 +223,25 @@ export function Editor({
   }, []);
 
   useEffect(() => {
+    if (onOpenShortcuts) return;
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && (e.code === 'Slash' || e.key === '/' || e.key === '?')) {
+        e.preventDefault();
+        setShowShortcutsModal((prev) => !prev);
+      }
+    };
+    document.addEventListener('keydown', onGlobalKeyDown);
+    return () => document.removeEventListener('keydown', onGlobalKeyDown);
+  }, [onOpenShortcuts]);
+
+  useEffect(() => {
     const el = rootRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? 800;
       setStackSplit(width < 640);
+      setShowFooterHints(width >= 580);
+      setCompactSaveIndicator(width < 520);
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -209,13 +250,21 @@ export function Editor({
   useEffect(() => {
     if (lastNoteIdRef.current !== note.id) {
       lastNoteIdRef.current = note.id;
+      lastPropContentRef.current = note.content;
       setContent(note.content);
       setDismissedSlashAt(null);
       setPreviewState(null);
       pendingRangeRef.current = null;
       setTemplateMenuAnchor(null);
+      return;
     }
-  }, [note.id, note.content]);
+    if (lastPropContentRef.current !== note.content) {
+      lastPropContentRef.current = note.content;
+      if (note.content !== content && (saveStatus !== 'saving' || note.isSynced)) {
+        setContent(note.content);
+      }
+    }
+  }, [note.id, note.content, note.isSynced, saveStatus, content]);
 
   const commitContent = useCallback(
     (next: string, selStart?: number, selEnd?: number) => {
@@ -666,7 +715,7 @@ export function Editor({
           },
         ]
       : []),
-    ...(onTogglePin
+    ...(onTogglePin && !note.isArchived
       ? [
           {
             label: note.isPinned ? 'Unpin note' : 'Pin note',
@@ -712,6 +761,29 @@ export function Editor({
         setMenuAnchor(null);
       },
     },
+    ...(note.isArchived && onRestore
+      ? [
+          {
+            label: 'Restore from Archive',
+            iconName: 'archive-restore-outline',
+            onPress: () => {
+              onRestore();
+              setMenuAnchor(null);
+            },
+          },
+        ]
+      : !note.isArchived && onArchive
+        ? [
+            {
+              label: 'Move to Archive',
+              iconName: 'archive-outline',
+              onPress: () => {
+                onArchive();
+                setMenuAnchor(null);
+              },
+            },
+          ]
+        : []),
     {
       label: 'Delete',
       iconName: 'trash-can-outline',
@@ -732,12 +804,24 @@ export function Editor({
         style={{
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'flex-end',
+          justifyContent: 'space-between',
           padding: '10px 16px',
           gap: 12,
           flexShrink: 0,
         }}
       >
+        <EditorSaveIndicator
+          noteUuid={note.uuid}
+          noteUpdatedAt={note.updatedAt}
+          noteIsSyncedProp={note.isSynced}
+          saveStatus={saveStatus}
+          lastSavedAt={lastSavedAt}
+          theme={theme}
+          onSaveNow={onSaveNow}
+          onOpenSyncConflicts={onOpenSyncConflicts}
+          compact={compactSaveIndicator}
+        />
+
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <button
             type="button"
@@ -792,6 +876,60 @@ export function Editor({
           </button>
         </div>
       </div>
+
+      {note.isArchived ? (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+            padding: '8px 16px',
+            margin: '0 16px 4px 16px',
+            borderRadius: Radius.lg,
+            border: `1px solid ${ink.border}`,
+            backgroundColor: theme.surface,
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <Archive size={15} color={theme.accent} style={{ flexShrink: 0 }} />
+            <span style={{ ...Typography.app.captionStrong, color: ink.text }}>
+              Archived note
+            </span>
+            {archiveFolderLabel ? (
+              <span style={{ ...Typography.app.caption, color: ink.textMuted }}>
+                · From {archiveFolderLabel}
+              </span>
+            ) : null}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {onRestore ? (
+              <button
+                type="button"
+                onClick={onRestore}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  height: 28,
+                  padding: '0 10px',
+                  borderRadius: Radius.full,
+                  border: `1px solid ${ink.border}`,
+                  backgroundColor: ink.pillBg,
+                  color: theme.accent,
+                  cursor: 'pointer',
+                  ...Typography.app.captionStrong,
+                }}
+              >
+                <ArchiveRestore size={13} />
+                <span>Restore{archiveFolderLabel ? ` to ${archiveFolderLabel}` : ''}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       <div
         style={{
@@ -1174,6 +1312,34 @@ export function Editor({
               </button>
             </div>
           ) : null}
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => (onOpenShortcuts ? onOpenShortcuts() : setShowShortcutsModal(true))}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (Ctrl / ⌘ + /)"
+            style={{
+              height: 28,
+              padding: '0 8px',
+              marginLeft: 'auto',
+              borderRadius: Radius.sm,
+              border: 'none',
+              backgroundColor: !onOpenShortcuts && showShortcutsModal ? theme.pillBg : 'transparent',
+              color: !onOpenShortcuts && showShortcutsModal ? theme.text : theme.textMuted,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              cursor: 'pointer',
+              flexShrink: 0,
+              ...Typography.app.captionStrong,
+            }}
+          >
+            <Keyboard
+              size={14}
+              color={!onOpenShortcuts && showShortcutsModal ? theme.accent : theme.textMuted}
+            />
+          </button>
         </div>
       ) : null}
 
@@ -1200,27 +1366,96 @@ export function Editor({
             whiteSpace: 'nowrap',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
+            flexShrink: 1,
+            minWidth: 0,
           }}
         >
           {stats.words.toLocaleString()} {stats.words === 1 ? 'word' : 'words'} ·{' '}
           {stats.chars.toLocaleString()} {stats.chars === 1 ? 'character' : 'characters'}
           {stats.words > 0 ? ` · ${stats.readMinutes} min read` : ''}
         </span>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, opacity: 0.82, flexShrink: 0 }}>
-          {copiedNote ? (
-            <span style={{ color: theme.accent, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <Check size={12} /> Copied
-            </span>
-          ) : saveStatus === 'saving' ? (
-            <span>Saving…</span>
-          ) : saveStatus === 'saved' ? (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <Check size={12} color={theme.accent} /> Saved
-            </span>
-          ) : (
-            <span>Markdown</span>
-          )}
-        </span>
+
+        {showFooterHints ? (
+          <div
+            aria-label="Key keyboard shortcuts"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 10,
+              overflow: 'hidden',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {FOOTER_HINT_SHORTCUTS.map((hint) => (
+              <span
+                key={hint.keys}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  opacity: 0.85,
+                }}
+              >
+                <kbd
+                  style={{
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                    fontSize: 10.5,
+                    lineHeight: '14px',
+                    padding: '1px 5px',
+                    borderRadius: Radius.sm,
+                    backgroundColor: theme.background,
+                    border: `1px solid ${theme.border}`,
+                    color: theme.text,
+                  }}
+                >
+                  {hint.keys}
+                </kbd>
+                <span style={{ opacity: 0.82 }}>{hint.label}</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
+
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, opacity: 0.82 }}>
+            {copiedNote ? (
+              <span style={{ color: theme.accent, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Check size={12} /> Copied
+              </span>
+            ) : saveStatus === 'saving' ? (
+              <span>Saving locally…</span>
+            ) : saveStatus === 'saved' ? (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Check size={12} color={theme.accent} /> Saved locally
+              </span>
+            ) : (
+              <span>Markdown</span>
+            )}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => (onOpenShortcuts ? onOpenShortcuts() : setShowShortcutsModal(true))}
+            aria-label="View keyboard shortcuts"
+            title="Keyboard shortcuts (Ctrl / ⌘ + /)"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              height: 22,
+              padding: '0 8px',
+              borderRadius: Radius.sm,
+              border: `1px solid ${!onOpenShortcuts && showShortcutsModal ? theme.accent : theme.border}`,
+              backgroundColor: !onOpenShortcuts && showShortcutsModal ? theme.pillBg : theme.background,
+              color: !onOpenShortcuts && showShortcutsModal ? theme.text : theme.textMuted,
+              cursor: 'pointer',
+              ...Typography.app.captionStrong,
+            }}
+          >
+            <Keyboard size={12} color={theme.accent} />
+            <span>Shortcuts</span>
+          </button>
+        </div>
       </div>
 
       <ContextMenu
@@ -1309,6 +1544,14 @@ export function Editor({
             }
           }}
           onClose={() => setPreviewState(null)}
+        />
+      ) : null}
+
+      {!onOpenShortcuts ? (
+        <KeyboardShortcutsModal
+          visible={showShortcutsModal}
+          theme={theme}
+          onClose={() => setShowShortcutsModal(false)}
         />
       ) : null}
     </div>

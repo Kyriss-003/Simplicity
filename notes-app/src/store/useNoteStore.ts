@@ -3,6 +3,7 @@ import { noteRepository } from '../db/NoteRepository';
 import type { Note, NoteUpdateInput, NewNoteInput } from '../types';
 import { collectSubtreeIds, folderRepository, ROOT_FOLDER_ID } from '../db/FolderRepository';
 import type { Folder } from '../types';
+import { reorder } from '../components/shared/dragReorder';
 
 /**
  * Zustand store bridging the UI with the SQLite-backed repositories.
@@ -27,6 +28,8 @@ export interface NoteStoreState {
   selectedFolderId: string | null;
   /** Note counts per folder id (live, updated on every note mutation). */
   noteCounts: Record<string, number>;
+  /** Custom manual order of note UUIDs. */
+  noteOrder: string[];
 
   /** Load all folders, then notes for the selected folder. */
   initialize: () => Promise<void>;
@@ -48,6 +51,10 @@ export interface NoteStoreState {
   setSelectedFolder: (id: string | null) => Promise<void>;
   /** Fetch all notes and recompute counts per folder. */
   refreshNoteCounts: () => Promise<void>;
+  /** Sync external noteOrder preference into the store and re-sort visible notes. */
+  applyNoteOrder: (order: string[]) => void;
+  /** Reorder a note inside the active folder list and return the merged UUID order. */
+  reorderNotes: (fromIndex: number, toIndex: number) => string[] | null;
 
   /** Create a sub-folder under `parentId` and refresh `folders`. */
   createFolder: (label: string, parentId: string) => Promise<Folder | null>;
@@ -68,6 +75,7 @@ export const useNoteStore = create<NoteStoreState>((set) => ({
   error: null,
   selectedFolderId: ROOT_FOLDER_ID,
   noteCounts: {},
+  noteOrder: [],
 
   initialize: async () => {
     await useNoteStore.getState().getAllFolders();
@@ -77,9 +85,9 @@ export const useNoteStore = create<NoteStoreState>((set) => ({
   getAllNotes: async () => {
     set({ isLoading: true, error: null });
     try {
-      const { selectedFolderId } = useNoteStore.getState();
+      const { selectedFolderId, noteOrder } = useNoteStore.getState();
       const notes = await noteRepository.getAllNotes(selectedFolderId ?? undefined);
-      set({ notes, isLoading: false });
+      set({ notes: sortNotesWithOrder(notes, noteOrder), isLoading: false });
     } catch (err) {
       set({ error: toMessage(err), isLoading: false });
     }
@@ -101,19 +109,24 @@ export const useNoteStore = create<NoteStoreState>((set) => ({
       const { selectedFolderId } = useNoteStore.getState();
       const folderId = input.folderId ?? selectedFolderId ?? ROOT_FOLDER_ID;
       const created = await noteRepository.createNote({ ...input, folderId });
-      set((state) => ({
-        // `notes` is scoped to the active folder — only splice the new note in
-        // when it actually belongs to the folder currently being viewed.
-        notes:
-          created.folderId === state.selectedFolderId
-            ? [created, ...state.notes].sort(orderByUpdatedDesc)
-            : state.notes,
-        noteCounts: {
-          ...state.noteCounts,
-          [folderId]: (state.noteCounts[folderId] ?? 0) + 1,
-        },
-        isLoading: false,
-      }));
+      set((state) => {
+        const nextOrder =
+          state.noteOrder.length > 0 ? [created.uuid, ...state.noteOrder] : state.noteOrder;
+        return {
+          noteOrder: nextOrder,
+          // `notes` is scoped to the active folder — only splice the new note in
+          // when it actually belongs to the folder currently being viewed.
+          notes:
+            created.folderId === state.selectedFolderId
+              ? sortNotesWithOrder([created, ...state.notes], nextOrder)
+              : state.notes,
+          noteCounts: {
+            ...state.noteCounts,
+            [folderId]: (state.noteCounts[folderId] ?? 0) + 1,
+          },
+          isLoading: false,
+        };
+      });
       return created;
     } catch (err) {
       set({ error: toMessage(err), isLoading: false });
@@ -127,9 +140,10 @@ export const useNoteStore = create<NoteStoreState>((set) => ({
       const updated = await noteRepository.updateNote(id, input);
       if (updated) {
         set((state) => ({
-          notes: state.notes
-            .map((note) => (note.id === id ? updated : note))
-            .sort(orderByUpdatedDesc),
+          notes: sortNotesWithOrder(
+            state.notes.map((note) => (note.id === id ? updated : note)),
+            state.noteOrder
+          ),
           isLoading: false,
         }));
       } else {
@@ -184,10 +198,15 @@ export const useNoteStore = create<NoteStoreState>((set) => ({
         tags: [...source.tags],
         folderId: source.folderId,
       });
-      set((state) => ({
-        notes: [created, ...state.notes].sort(orderByUpdatedDesc),
-        isLoading: false,
-      }));
+      set((state) => {
+        const nextOrder =
+          state.noteOrder.length > 0 ? [created.uuid, ...state.noteOrder] : state.noteOrder;
+        return {
+          noteOrder: nextOrder,
+          notes: sortNotesWithOrder([created, ...state.notes], nextOrder),
+          isLoading: false,
+        };
+      });
       await useNoteStore.getState().refreshNoteCounts();
       return created;
     } catch (err) {
@@ -206,9 +225,10 @@ export const useNoteStore = create<NoteStoreState>((set) => ({
           ? state.notes
           : updated.folderId !== state.selectedFolderId
             ? state.notes.filter((note) => note.id !== noteId)
-            : state.notes
-                .map((note) => (note.id === noteId ? updated : note))
-                .sort(orderByUpdatedDesc),
+            : sortNotesWithOrder(
+                state.notes.map((note) => (note.id === noteId ? updated : note)),
+                state.noteOrder
+              ),
         isLoading: false,
       }));
       await useNoteStore.getState().refreshNoteCounts();
@@ -233,6 +253,53 @@ export const useNoteStore = create<NoteStoreState>((set) => ({
     } catch {
       // Silently ignore — counts are a display optimization.
     }
+  },
+
+  applyNoteOrder: (order) => {
+    set((state) => ({
+      noteOrder: order,
+      notes: sortNotesWithOrder(state.notes, order),
+    }));
+  },
+
+  reorderNotes: (fromIndex, toIndex) => {
+    const { notes, noteOrder } = useNoteStore.getState();
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= notes.length ||
+      toIndex >= notes.length
+    ) {
+      return null;
+    }
+    const nextVisible = reorder(notes, fromIndex, toIndex);
+    const visibleUuids = new Set(nextVisible.map((n) => n.uuid));
+    const reorderedVisibleUuids = nextVisible.map((n) => n.uuid);
+
+    let nextOrder: string[];
+    if (noteOrder.length === 0) {
+      nextOrder = reorderedVisibleUuids;
+    } else {
+      const merged: string[] = [];
+      let cursor = 0;
+      for (const uuid of noteOrder) {
+        if (visibleUuids.has(uuid)) {
+          if (cursor < reorderedVisibleUuids.length) {
+            merged.push(reorderedVisibleUuids[cursor++]!);
+          }
+        } else {
+          merged.push(uuid);
+        }
+      }
+      while (cursor < reorderedVisibleUuids.length) {
+        merged.push(reorderedVisibleUuids[cursor++]!);
+      }
+      nextOrder = merged;
+    }
+
+    set({ noteOrder: nextOrder, notes: nextVisible });
+    return nextOrder;
   },
 
   createFolder: async (label, parentId) => {
@@ -329,4 +396,22 @@ function toMessage(err: unknown): string {
 /** Comparator keeping `notes` ordered by `updatedAt` descending. */
 function orderByUpdatedDesc(a: Note, b: Note): number {
   return b.updatedAt.localeCompare(a.updatedAt);
+}
+
+export function sortNotesWithOrder(list: Note[], noteOrder: string[]): Note[] {
+  if (noteOrder.length === 0) {
+    return [...list].sort(orderByUpdatedDesc);
+  }
+  const orderIndex = new Map<string, number>();
+  for (let i = 0; i < noteOrder.length; i += 1) {
+    orderIndex.set(noteOrder[i]!, i);
+  }
+  return [...list].sort((a, b) => {
+    const idxA = orderIndex.get(a.uuid);
+    const idxB = orderIndex.get(b.uuid);
+    if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+    if (idxA !== undefined) return 1;
+    if (idxB !== undefined) return -1;
+    return orderByUpdatedDesc(a, b);
+  });
 }

@@ -44,10 +44,10 @@ export function CapsuleSwitcher({
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        borderRadius: Radius.full,
+        borderRadius: Radius.panel,
         border: `1px solid ${ink.border}`,
         backgroundColor: theme.surfaceRaised,
-        boxShadow: `0 4px 12px ${theme.shadow}`,
+        boxShadow: `0 4px 14px ${theme.shadow}`,
         padding: 4,
       }}
     >
@@ -60,7 +60,7 @@ export function CapsuleSwitcher({
               bottom: 0,
               left: pillRect.left,
               width: pillRect.width,
-              borderRadius: Radius.full,
+              borderRadius: Radius.button,
               backgroundColor: selectedFill,
               transition: 'left 200ms cubic-bezier(0.2, 0.8, 0.2, 1), width 200ms cubic-bezier(0.2, 0.8, 0.2, 1)',
               pointerEvents: 'none',
@@ -90,12 +90,13 @@ export function CapsuleSwitcher({
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: 5,
-                padding: variant === 'icon' ? '8px 12px' : '9px 12px',
+                padding: variant === 'icon' ? '8px 12px' : '8px 14px',
                 minWidth: variant === 'icon' ? 40 : undefined,
-                borderRadius: Radius.full,
+                borderRadius: Radius.button,
                 cursor: 'pointer',
                 color: isActive ? selectedText : ink.textMuted,
                 transition: 'color 150ms ease',
+                whiteSpace: 'nowrap',
                 ...Typography.app.captionStrong,
               }}
             >
@@ -126,7 +127,7 @@ export function DockVariantPreview({
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        borderRadius: Radius.full,
+        borderRadius: Radius.panel,
         border: `1px solid ${ink.border}`,
         backgroundColor: theme.surfaceRaised,
         padding: 3,
@@ -145,7 +146,7 @@ export function DockVariantPreview({
               gap: 3,
               minHeight: 24,
               padding: variant === 'icon' ? '0 8px' : '0 8px',
-              borderRadius: Radius.full,
+              borderRadius: Radius.button,
               backgroundColor: isActive ? selectedFill : 'transparent',
               color: isActive ? selectedText : ink.textMuted,
               ...Typography.app.captionStrong,

@@ -30,6 +30,7 @@ export function NotesScreen({
   onDeleteNote,
   onRenameNote,
   onToggleSidebar,
+  onReorderNote,
 }: {
   theme: Theme;
   notes: Note[];
@@ -65,6 +66,7 @@ export function NotesScreen({
   onDeleteNote?: (noteId: number) => void;
   onRenameNote?: (noteId: number, title: string) => void;
   onToggleSidebar?: () => void;
+  onReorderNote?: (fromIndex: number, toIndex: number) => void;
 }) {
   return (
     <NotesView
@@ -93,6 +95,7 @@ export function NotesScreen({
       onDeleteNote={onDeleteNote}
       onRenameNote={onRenameNote}
       onToggleSidebar={onToggleSidebar}
+      onReorderNote={onReorderNote}
     />
   );
 }

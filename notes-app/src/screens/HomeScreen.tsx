@@ -87,6 +87,8 @@ export default function HomeScreen() {
     duplicateFolder,
     deleteFolder,
     refreshNoteCounts,
+    applyNoteOrder,
+    reorderNotes,
   } = useNoteStore.getState();
 
   const { initialize: initializeEvents, createEvent, updateEvent, softDeleteEvent } =
@@ -139,6 +141,8 @@ export default function HomeScreen() {
   const confirmDelete = usePrefsStore((s) => s.confirmDelete);
   const openNewNote = usePrefsStore((s) => s.openNewNote);
   const setBehaviour = usePrefsStore((s) => s.setBehaviour);
+  const noteOrder = usePrefsStore((s) => s.noteOrder);
+  const setNoteOrder = usePrefsStore((s) => s.setNoteOrder);
   const initializePrefs = usePrefsStore((s) => s.initialize);
   // The accent is a separate axis from the canvas, so it is applied on top of
   // the resolved theme rather than baked into one of them.
@@ -379,6 +383,10 @@ export default function HomeScreen() {
     initializeEvents();
   }, [initialize, refreshNoteCounts, initializePrefs, initializeEvents]);
 
+  useEffect(() => {
+    applyNoteOrder(noteOrder);
+  }, [noteOrder, applyNoteOrder]);
+
   const refreshOverview = useCallback(async () => {
     await Promise.all([
       initialize(),
@@ -461,6 +469,9 @@ export default function HomeScreen() {
         folderId: folderId ?? selectedFolderId ?? ROOT_FOLDER_ID,
       });
       if (created) {
+        if (noteOrder.length > 0) {
+          setNoteOrder([created.uuid, ...noteOrder]);
+        }
         // With "open new notes straight away" off, the note is still created —
         // it just does not steal the view.
         if (openNewNote) {
@@ -471,7 +482,7 @@ export default function HomeScreen() {
         setFabOpen(false);
       }
     },
-    [createNote, selectedFolderId, openNewNote, focusNote]
+    [createNote, selectedFolderId, openNewNote, focusNote, noteOrder, setNoteOrder]
   );
 
   /**
@@ -494,10 +505,21 @@ export default function HomeScreen() {
       folderId: selectedFolderId ?? ROOT_FOLDER_ID,
     });
     if (!created) return;
+    if (noteOrder.length > 0) {
+      setNoteOrder([created.uuid, ...noteOrder]);
+    }
     focusNote(created);
     setActiveScreen('Notes');
     setNotesEditorOpen(true);
-  }, [createNote, selectedFolderId, focusNote]);
+  }, [createNote, selectedFolderId, focusNote, noteOrder, setNoteOrder]);
+
+  const handleReorderNote = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      const nextOrder = reorderNotes(fromIndex, toIndex);
+      if (nextOrder) setNoteOrder(nextOrder);
+    },
+    [reorderNotes, setNoteOrder]
+  );
 
   const handleOpenNote = (note: Note) => {
     focusNote(note);
@@ -593,10 +615,13 @@ export default function HomeScreen() {
 
   const handleDuplicateNote = useCallback(
     async (noteId: number) => {
-      await duplicateNote(noteId);
+      const created = await duplicateNote(noteId);
+      if (created && noteOrder.length > 0) {
+        setNoteOrder([created.uuid, ...noteOrder]);
+      }
       await getAllNotes();
     },
-    [duplicateNote, getAllNotes],
+    [duplicateNote, getAllNotes, noteOrder, setNoteOrder],
   );
 
   const handleDeleteNoteById = useCallback(
@@ -1090,6 +1115,7 @@ export default function HomeScreen() {
                   onDuplicateNote={handleDuplicateNote}
                   onDeleteNote={handleDeleteNoteById}
                   onRenameNote={handleRenameNote}
+                  onReorderNote={handleReorderNote}
                 />
               ) : activeScreen === 'Settings' ? (
                 <SettingsScreen

@@ -6,6 +6,7 @@ export interface Note {
   tags: string[];
   folderId: string;
   isPinned: boolean;
+  isArchived: boolean;
   createdAt: string;
   updatedAt: string;
   isDeleted: boolean;
@@ -13,9 +14,9 @@ export interface Note {
 }
 
 export type NewNoteInput = Pick<Note, 'title' | 'content' | 'tags' | 'folderId'> &
-  Partial<Pick<Note, 'isPinned'>>;
+  Partial<Pick<Note, 'isPinned' | 'isArchived'>>;
 export type NoteUpdateInput = Partial<
-  Pick<Note, 'title' | 'content' | 'tags' | 'folderId' | 'isPinned'>
+  Pick<Note, 'title' | 'content' | 'tags' | 'folderId' | 'isPinned' | 'isArchived'>
 >;
 
 export type TemplateCategory = 'Planning' | 'Work' | 'Personal' | 'Custom';

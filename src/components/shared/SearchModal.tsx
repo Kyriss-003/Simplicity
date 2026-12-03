@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Folder as FolderIcon, Search, X } from 'lucide-react';
+import { Archive, FileText, Folder as FolderIcon, Search, X } from 'lucide-react';
 import { Radius, Typography, surfaceTheme, type Theme } from '../../theme';
 import type { Folder, Note } from '../../types';
 import {
@@ -47,6 +47,7 @@ export function SearchModal({
   visible,
   theme,
   notes,
+  archivedNotes = [],
   folders,
   query,
   onQueryChange,
@@ -56,6 +57,7 @@ export function SearchModal({
   visible: boolean;
   theme: Theme;
   notes: readonly Note[];
+  archivedNotes?: readonly Note[];
   folders: readonly Folder[];
   query: string;
   onQueryChange: (value: string) => void;
@@ -65,23 +67,32 @@ export function SearchModal({
   const ink = surfaceTheme(theme);
   const inputRef = useRef<HTMLInputElement>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [includeArchived, setIncludeArchived] = useState(false);
+
+  const searchPool = useMemo(
+    () => (includeArchived && archivedNotes.length > 0 ? [...notes, ...archivedNotes] : notes),
+    [includeArchived, notes, archivedNotes]
+  );
 
   const results = useMemo(() => {
     if (!query.trim()) {
-      const recent = notes.slice(0, 6).map<SearchResult>((n) => ({
-        key: `note:${n.id}`,
-        kind: 'note',
-        label: n.title || 'Untitled',
-        sublabel: folders.find((f) => f.id === n.folderId)?.label ?? 'Main',
-        snippet: n.content.split('\n').find((l) => l.trim() && !l.trim().startsWith('#'))?.trim(),
-      }));
+      const recent = searchPool.slice(0, 6).map<SearchResult>((n) => {
+        const folderName = folders.find((f) => f.id === n.folderId)?.label ?? 'Main';
+        return {
+          key: `note:${n.id}`,
+          kind: 'note',
+          label: n.title || 'Untitled',
+          sublabel: n.isArchived ? `Archived · ${folderName}` : folderName,
+          snippet: n.content.split('\n').find((l) => l.trim() && !l.trim().startsWith('#'))?.trim(),
+        };
+      });
       return recent;
     }
-    return searchLocalNotesAndFolders(query, notes, folders, {
+    return searchLocalNotesAndFolders(query, searchPool, folders, {
       includeFolders: true,
       limit: MODAL_SEARCH_LIMIT,
     });
-  }, [query, notes, folders]);
+  }, [query, searchPool, folders]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -324,6 +335,7 @@ export function SearchModal({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            gap: 8,
             padding: '8px 14px',
             borderTop: `1px solid ${ink.border}`,
             ...Typography.app.caption,
@@ -331,11 +343,35 @@ export function SearchModal({
           }}
         >
           <span>↑↓ Navigate · Enter Open · Esc Close</span>
-          <span>
-            {trimmed
-              ? `${results.length} ${results.length === 1 ? 'match' : 'matches'}`
-              : `${notes.length} ${notes.length === 1 ? 'note' : 'notes'} indexed`}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {archivedNotes.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setIncludeArchived((v) => !v)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  height: 24,
+                  padding: '0 8px',
+                  borderRadius: Radius.full,
+                  border: `1px solid ${includeArchived ? theme.accent : ink.border}`,
+                  backgroundColor: includeArchived ? ink.pillBg : 'transparent',
+                  color: includeArchived ? theme.accent : ink.textMuted,
+                  cursor: 'pointer',
+                  ...Typography.app.caption,
+                }}
+              >
+                <Archive size={12} />
+                <span>Archived ({archivedNotes.length})</span>
+              </button>
+            ) : null}
+            <span>
+              {trimmed
+                ? `${results.length} ${results.length === 1 ? 'match' : 'matches'}`
+                : `${searchPool.length} ${searchPool.length === 1 ? 'note' : 'notes'} indexed`}
+            </span>
+          </div>
         </div>
       </div>
     </div>,

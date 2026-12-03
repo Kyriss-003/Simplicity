@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  Archive,
   CalendarDays,
   ChevronLeft,
   Circle,
@@ -7,6 +8,7 @@ import {
   FileText,
   Folder as FolderIcon,
   FolderPlus,
+  Keyboard,
   LayoutDashboard,
   Moon,
   Settings,
@@ -86,6 +88,10 @@ export default function Sidebar({
   searchResults,
   onSelectSearchResult,
   onCloseSearch,
+  onOpenShortcuts,
+  archivedCount = 0,
+  isArchiveSelected = false,
+  onSelectArchive,
 }: {
   theme: Theme;
   activeNav: ScreenKey;
@@ -112,6 +118,10 @@ export default function Sidebar({
   searchResults: SearchResult[];
   onSelectSearchResult: (result: SearchResult) => void;
   onCloseSearch: () => void;
+  onOpenShortcuts?: () => void;
+  archivedCount?: number;
+  isArchiveSelected?: boolean;
+  onSelectArchive?: () => void;
 }) {
   const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const [menuFolderId, setMenuFolderId] = useState<string | null>(null);
@@ -236,7 +246,17 @@ export default function Sidebar({
           flexShrink: 0,
         }}
       >
-        <span style={{ ...Typography.app.cardHeader, color: theme.text }}>Simplicity</span>
+        <span
+          style={{
+            fontFamily: "var(--font-display, 'Cormorant Garamond', Georgia, serif)",
+            fontSize: 23,
+            fontWeight: 600,
+            letterSpacing: '-0.02em',
+            color: theme.text,
+          }}
+        >
+          Simplicity
+        </span>
         <button
           type="button"
           onClick={onToggle}
@@ -276,7 +296,9 @@ export default function Sidebar({
           <div style={{ padding: '16px 8px 0 8px', display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div
               style={{
-                ...Typography.app.captionStrong,
+                fontFamily: "var(--font-mono, 'Space Mono', monospace)",
+                fontSize: 10.5,
+                letterSpacing: '0.14em',
                 color: theme.textMuted,
                 padding: '0 8px 4px 8px',
                 textTransform: 'uppercase',
@@ -339,7 +361,9 @@ export default function Sidebar({
           <div style={{ padding: '16px 8px 0 8px', display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div
               style={{
-                ...Typography.app.captionStrong,
+                fontFamily: "var(--font-mono, 'Space Mono', monospace)",
+                fontSize: 10.5,
+                letterSpacing: '0.14em',
                 color: theme.textMuted,
                 padding: '0 8px 4px 8px',
                 textTransform: 'uppercase',
@@ -348,7 +372,7 @@ export default function Sidebar({
               Folders
             </div>
             {rows.map(({ node, depth }) => {
-              const selected = selectedFolderId === node.id;
+              const selected = !isArchiveSelected && selectedFolderId === node.id;
               const renaming = inline?.kind === 'rename' && inline.folderId === node.id;
               const creatingChild = inline?.kind === 'create' && inline.folderId === node.id;
               const key = `folder:${node.id}`;
@@ -437,7 +461,14 @@ export default function Sidebar({
                         >
                           {node.label}
                         </span>
-                        <span style={{ ...Typography.app.caption, color: theme.textMuted, marginLeft: 4 }}>
+                        <span
+                          style={{
+                            ...Typography.app.caption,
+                            color: theme.textMuted,
+                            marginLeft: 4,
+                            fontVariantNumeric: 'tabular-nums',
+                          }}
+                        >
                           {subfolderCount(node.id)}+{noteCounts[node.id] ?? 0}
                         </span>
                       </div>
@@ -485,6 +516,64 @@ export default function Sidebar({
               );
             })}
           </div>
+
+          {onSelectArchive ? (
+            <div style={{ padding: '12px 8px 0 8px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <button
+                type="button"
+                onClick={onSelectArchive}
+                onMouseEnter={() => setHovered('archive')}
+                onMouseLeave={() => setHovered((k) => (k === 'archive' ? null : k))}
+                style={{
+                  position: 'relative',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  height: 44,
+                  padding: '0 12px',
+                  borderRadius: Radius.md,
+                  border: 'none',
+                  backgroundColor: rowBackground('archive', isArchiveSelected),
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  width: '100%',
+                }}
+              >
+                {isArchiveSelected ? (
+                  <span
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      top: 10,
+                      bottom: 10,
+                      width: 3,
+                      borderRadius: Radius.full,
+                      backgroundColor: theme.accent,
+                    }}
+                  />
+                ) : null}
+                <Archive
+                  size={16}
+                  color={isArchiveSelected ? theme.accent : theme.textMuted}
+                  style={{ flexShrink: 0 }}
+                />
+                <span
+                  style={{
+                    flex: 1,
+                    ...(isArchiveSelected ? Typography.app.bodyStrong : Typography.app.body),
+                    color: isArchiveSelected ? theme.text : theme.textMuted,
+                  }}
+                >
+                  Archive
+                </span>
+                {archivedCount > 0 ? (
+                  <span style={{ ...Typography.app.caption, color: theme.textMuted }}>
+                    {archivedCount}
+                  </span>
+                ) : null}
+              </button>
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -537,6 +626,31 @@ export default function Sidebar({
         >
           {renderThemeIcon(themeName, theme.textMuted)}
         </button>
+
+        {onOpenShortcuts ? (
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            onMouseEnter={() => setHovered('shortcuts')}
+            onMouseLeave={() => setHovered((k) => (k === 'shortcuts' ? null : k))}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: Radius.md,
+              border: 'none',
+              backgroundColor: hovered === 'shortcuts' ? theme.pillBg : 'transparent',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              marginLeft: 'auto',
+            }}
+          >
+            <Keyboard size={16} color={theme.textMuted} />
+          </button>
+        ) : null}
       </div>
 
       {resizable ? (

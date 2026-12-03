@@ -13,6 +13,7 @@ import { WeekStrip } from '../components/calendar/WeekStrip';
 import { DayEventList } from '../components/calendar/DayEventList';
 import { MonthPickerPopover, type MonthPickerAnchor } from '../components/calendar/MonthPickerPopover';
 import { TasksCard } from '../components/cards/TasksCard';
+import { SyncStatusIndicator } from '../components/shared/SyncStatusIndicator';
 
 export function AgendaScreen({
   theme,
@@ -29,6 +30,7 @@ export function AgendaScreen({
   onAddTask,
   onToggleTask,
   onToggleSidebar,
+  onOpenSyncConflicts,
 }: {
   theme: Theme;
   isMobile: boolean;
@@ -44,6 +46,7 @@ export function AgendaScreen({
   onAddTask: () => void;
   onToggleTask: (id: number) => void;
   onToggleSidebar?: () => void;
+  onOpenSyncConflicts?: () => void;
 }) {
   const ink = surfaceTheme(theme);
   const dayEvents = eventsOnDay(events, anchor);
@@ -132,6 +135,11 @@ export function AgendaScreen({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            <SyncStatusIndicator
+              theme={theme}
+              compact={isMobile}
+              onOpenConflicts={onOpenSyncConflicts}
+            />
             <button
               type="button"
               onClick={() => onAnchorChange(addDays(anchor, -1))}

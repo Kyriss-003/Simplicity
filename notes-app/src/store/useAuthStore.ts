@@ -1,4 +1,4 @@
-﻿import { create } from 'zustand';
+import { create } from 'zustand';
 import { getSupabase } from '../lib/supabase';
 import type { Session, User } from '@supabase/supabase-js';
 
@@ -47,13 +47,13 @@ export const useAuthStore = create<AuthState>((set) => ({
     const supabase = getSupabase();
     set({ isLoading: true, error: null });
     try {
+      // Listen for future auth changes (OAuth completion, refresh, sign out elsewhere).
+      supabase.auth.onAuthStateChange((_event, session) => {
+        set({ session, user: session?.user ?? null, isLoading: false });
+      });
       const { data, error } = await supabase.auth.getSession();
       if (error) throw error;
       set({ session: data.session, user: data.session?.user ?? null, isLoading: false });
-      // Listen for future auth changes (refresh, sign out elsewhere).
-      supabase.auth.onAuthStateChange((_event, session) => {
-        set({ session, user: session?.user ?? null });
-      });
     } catch (err) {
       set({ error: toMessage(err), isLoading: false });
     }

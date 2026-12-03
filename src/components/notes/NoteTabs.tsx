@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight, Menu, Plus, X } from 'lucide-react';
 import { Radius, Typography, surfaceTheme, type Theme } from '../../theme';
+import { SyncStatusIndicator } from '../shared/SyncStatusIndicator';
 
 export interface NoteTab {
   id: number;
@@ -20,6 +21,7 @@ export function NoteTabs({
   onStepBack,
   onStepForward,
   onToggleSidebar,
+  onOpenSyncConflicts,
 }: {
   theme: Theme;
   tabs: NoteTab[];
@@ -30,6 +32,7 @@ export function NoteTabs({
   onStepBack?: () => void;
   onStepForward?: () => void;
   onToggleSidebar?: () => void;
+  onOpenSyncConflicts?: () => void;
 }) {
   const ink = surfaceTheme(theme);
   const [hovered, setHovered] = useState<number | null>(null);
@@ -188,13 +191,18 @@ export function NoteTabs({
       <div
         style={{
           display: 'flex',
-          alignItems: 'flex-end',
+          alignItems: 'center',
           height: STRIP_HEIGHT,
           flexShrink: 0,
           gap: 4,
           paddingRight: 8,
         }}
       >
+        <SyncStatusIndicator
+          theme={theme}
+          compact
+          onOpenConflicts={onOpenSyncConflicts}
+        />
         <button
           type="button"
           disabled={!onStepBack}

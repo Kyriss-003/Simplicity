@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { View, ActivityIndicator, StyleSheet } from 'react-native';
+import { View, ActivityIndicator, StyleSheet, Linking, Platform } from 'react-native';
+import * as WebBrowser from 'expo-web-browser';
 import { THEMES, withAccent } from '../theme';
 import { usePrefsStore } from '../store/usePrefsStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { AuthScreen } from '../screens/AuthScreen';
 import { WelcomeScreen } from './welcome/WelcomeScreen';
-import { signInWithProvider } from '../lib/auth';
+import { completeOAuthFromUrl, signInWithProvider } from '../lib/auth';
 
 /**
  * Auth gate: shows the auth screen until a session exists, then renders the
@@ -30,6 +31,30 @@ export function AuthGate({ children }: { children: ReactNode }) {
       void initializeAuth();
     }
   }, [started, initializeAuth]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+
+    const handleUrl = async (url: string | null) => {
+      if (!url || !url.includes('auth/callback')) return;
+      const { handled, error } = await completeOAuthFromUrl(url);
+      if (handled) {
+        try {
+          WebBrowser.dismissBrowser();
+        } catch {
+          // ignore if browser is already closed
+        }
+        setOauthLoading(false);
+      }
+      if (error) setOauthError(error);
+    };
+
+    void Linking.getInitialURL().then(handleUrl);
+    const subscription = Linking.addEventListener('url', ({ url }) => {
+      void handleUrl(url);
+    });
+    return () => subscription.remove();
+  }, []);
 
   // While the persisted session is being restored, hold a loading screen so we
   // do not flash the auth form at a returning signed-in user.

@@ -1,4 +1,4 @@
-import { ActivityIndicator, ScrollView, Text, View, StyleSheet, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Platform, RefreshControl, ScrollView, Text, View, StyleSheet, useWindowDimensions } from 'react-native';
 import { useState } from 'react';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { MaterialCommunityIcons } from '../components/shared/icons';
@@ -283,12 +283,24 @@ export function OverviewScreen({
     }))
     .filter((block) => block.node !== null);
 
+  const isNativeMobileApp = Platform.OS === 'android' || Platform.OS === 'ios';
+
   return (
     <ScrollView
       style={styles.canvas}
       contentContainerStyle={styles.inner}
       showsVerticalScrollIndicator={false}
       showsHorizontalScrollIndicator={false}
+      refreshControl={
+        isNativeMobileApp ? (
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={() => void refresh()}
+            tintColor={theme.accent}
+            colors={[theme.accent]}
+          />
+        ) : undefined
+      }
     >
       <View style={styles.refreshRow}>
         <AnimatedPressable

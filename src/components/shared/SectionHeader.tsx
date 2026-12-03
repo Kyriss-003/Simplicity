@@ -44,7 +44,19 @@ export function SectionHeader({
       }}
     >
       {title ? (
-        <h2 style={{ margin: 0, ...Typography.app.cardHeader, color: theme.text }}>{title}</h2>
+        <h2
+          style={{
+            margin: 0,
+            fontFamily: "var(--font-display, 'Cormorant Garamond', Georgia, serif)",
+            fontSize: 22,
+            fontWeight: 600,
+            lineHeight: '28px',
+            letterSpacing: '-0.02em',
+            color: theme.text,
+          }}
+        >
+          {title}
+        </h2>
       ) : (
         <div />
       )}
@@ -58,7 +70,7 @@ export function SectionHeader({
             alignItems: 'center',
             gap: 2,
             padding: 3,
-            borderRadius: Radius.full,
+            borderRadius: Radius.button,
             backgroundColor: theme.surfaceRaised,
             border: `1px solid ${ink.border}`,
           }}
@@ -71,7 +83,7 @@ export function SectionHeader({
                 bottom: 3,
                 left: pillRect.left,
                 width: pillRect.width,
-                borderRadius: Radius.full,
+                borderRadius: 2,
                 backgroundColor: theme.selectedFill,
                 transition: 'left 180ms cubic-bezier(0.2, 0.8, 0.2, 1), width 180ms cubic-bezier(0.2, 0.8, 0.2, 1)',
                 pointerEvents: 'none',
@@ -96,10 +108,11 @@ export function SectionHeader({
                   border: 'none',
                   backgroundColor: 'transparent',
                   padding: '4px 12px',
-                  borderRadius: Radius.full,
+                  borderRadius: 2,
                   color: isActive ? theme.selectedText : ink.textMuted,
                   cursor: 'pointer',
                   transition: 'color 150ms ease',
+                  whiteSpace: 'nowrap',
                   ...Typography.app.captionStrong,
                 }}
               >

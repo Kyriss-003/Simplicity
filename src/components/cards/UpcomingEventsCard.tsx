@@ -105,6 +105,7 @@ export function UpcomingEventsCard({
                 flexShrink: 0,
                 minWidth: 56,
                 textAlign: 'right',
+                fontVariantNumeric: 'tabular-nums',
               }}
             >
               {ev.time}

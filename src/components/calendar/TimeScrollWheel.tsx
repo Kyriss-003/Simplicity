@@ -34,6 +34,10 @@ function formatTimeLabel(minutes: number): string {
   return `${String(hour12).padStart(2, '0')}:${String(total % 60).padStart(2, '0')} ${suffix}`;
 }
 
+const WHEEL_FRICTION = 0.0046; // exponential velocity decay (1/ms)
+const SPRING_STIFFNESS = 0.00026; // critically-damped detent spring
+const SPRING_DAMPING = 2 * Math.sqrt(SPRING_STIFFNESS);
+
 function WheelColumn<T extends string | number>({
   options,
   value,
@@ -45,23 +49,280 @@ function WheelColumn<T extends string | number>({
   flex = 1,
 }: WheelColumnProps<T>) {
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const lastUserScrollAtRef = useRef(0);
   const lastCommittedRef = useRef<T>(value);
-  const recenterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isRecenteringRef = useRef(false);
-  const dragStateRef = useRef<{
-    active: boolean;
-    pointerId: number;
-    startY: number;
-    startScrollTop: number;
-    moved: boolean;
-  } | null>(null);
 
   const baseLen = options.length;
   const selectedIndex = Math.max(
     0,
     options.findIndex((o) => o.value === value)
   );
+  const initialVirtualIndex = (loop ? LOOP_MIDDLE_CYCLE * baseLen : 0) + selectedIndex;
+
+  const [scrollTop, setScrollTop] = useState(() => initialVirtualIndex * ITEM_HEIGHT);
+  const [dragging, setDragging] = useState(false);
+
+  const physicsRef = useRef<{
+    pos: number;
+    velocity: number; // px / ms
+    mode: 'idle' | 'drag' | 'coast' | 'snap';
+    snapTarget: number;
+    rafId: number | null;
+    lastTick: number;
+  }>({
+    pos: initialVirtualIndex * ITEM_HEIGHT,
+    velocity: 0,
+    mode: 'idle',
+    snapTarget: initialVirtualIndex * ITEM_HEIGHT,
+    rafId: null,
+    lastTick: 0,
+  });
+
+  const dragRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startPos: number;
+    moved: boolean;
+    samples: Array<{ y: number; t: number }>;
+  } | null>(null);
+
+  const wheelSnapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
+  const maxLinearPos = Math.max(0, (baseLen - 1) * ITEM_HEIGHT);
+  const cyclePx = baseLen * ITEM_HEIGHT;
+
+  const wrapLoopPos = (rawPos: number): { pos: number; shift: number } => {
+    if (!loop || cyclePx <= 0) return { pos: rawPos, shift: 0 };
+    const minBand = cyclePx * 2;
+    const maxBand = cyclePx * (LOOP_REPEAT_COUNT - 2);
+    let pos = rawPos;
+    let shift = 0;
+    if (pos < minBand || pos >= maxBand) {
+      const middleTarget = LOOP_MIDDLE_CYCLE * cyclePx + (((pos % cyclePx) + cyclePx) % cyclePx);
+      shift = middleTarget - pos;
+      pos = middleTarget;
+    }
+    return { pos, shift };
+  };
+
+  const clampOrWrapPos = (rawPos: number): number => {
+    if (loop) return wrapLoopPos(rawPos).pos;
+    return Math.max(0, Math.min(maxLinearPos, rawPos));
+  };
+
+  const commitAtPos = (pos: number) => {
+    const virtualIdx = Math.round(pos / ITEM_HEIGHT);
+    const opts = optionsRef.current;
+    const len = opts.length;
+    if (len === 0) return;
+    const baseIdx = loop ? ((virtualIdx % len) + len) % len : Math.max(0, Math.min(len - 1, virtualIdx));
+    const next = opts[baseIdx];
+    if (next && next.value !== lastCommittedRef.current) {
+      lastCommittedRef.current = next.value;
+      onChangeRef.current(next.value);
+    }
+  };
+
+  const syncDomPos = (pos: number) => {
+    const el = scrollerRef.current;
+    if (el) el.scrollTop = pos;
+    setScrollTop(pos);
+    commitAtPos(pos);
+  };
+
+  const stopPhysicsLoop = () => {
+    const p = physicsRef.current;
+    if (p.rafId !== null) {
+      cancelAnimationFrame(p.rafId);
+      p.rafId = null;
+    }
+  };
+
+  const startPhysicsLoop = () => {
+    const p = physicsRef.current;
+    if (p.rafId !== null) return;
+    p.lastTick = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(32, Math.max(4, now - p.lastTick));
+      p.lastTick = now;
+
+      if (p.mode === 'coast') {
+        p.velocity *= Math.exp(-WHEEL_FRICTION * dt);
+        p.pos += p.velocity * dt;
+
+        if (loop) {
+          const wrapped = wrapLoopPos(p.pos);
+          p.pos = wrapped.pos;
+        } else if (p.pos < 0 || p.pos > maxLinearPos) {
+          // Soft rubber-band deceleration at edges
+          p.pos = p.pos < 0 ? p.pos * 0.72 : maxLinearPos + (p.pos - maxLinearPos) * 0.72;
+          p.velocity *= 0.45;
+          if (Math.abs(p.velocity) < 0.12) {
+            p.snapTarget = p.pos < 0 ? 0 : maxLinearPos;
+            p.mode = 'snap';
+          }
+        }
+
+        if (p.mode === 'coast' && Math.abs(p.velocity) < 0.065) {
+          const projected = p.pos + p.velocity * 65;
+          const rawTarget = Math.round(projected / ITEM_HEIGHT) * ITEM_HEIGHT;
+          p.snapTarget = loop ? rawTarget : Math.max(0, Math.min(maxLinearPos, rawTarget));
+          p.mode = 'snap';
+        }
+
+        syncDomPos(p.pos);
+        p.rafId = requestAnimationFrame(step);
+        return;
+      }
+
+      if (p.mode === 'snap') {
+        const disp = p.pos - p.snapTarget;
+        const accel = -SPRING_STIFFNESS * disp - SPRING_DAMPING * p.velocity;
+        p.velocity += accel * dt;
+        p.pos += p.velocity * dt;
+
+        if (Math.abs(p.pos - p.snapTarget) < 0.28 && Math.abs(p.velocity) < 0.014) {
+          const settled = clampOrWrapPos(p.snapTarget);
+          p.pos = settled;
+          p.velocity = 0;
+          p.mode = 'idle';
+          p.rafId = null;
+          syncDomPos(settled);
+          return;
+        }
+
+        syncDomPos(p.pos);
+        p.rafId = requestAnimationFrame(step);
+        return;
+      }
+
+      p.rafId = null;
+    };
+
+    p.rafId = requestAnimationFrame(step);
+  };
+
+  const snapToVirtualIndex = (virtualIdx: number) => {
+    const p = physicsRef.current;
+    let nextVirtual = virtualIdx;
+    if (loop) {
+      const wrapped = wrapLoopPos(p.pos);
+      if (wrapped.shift !== 0) {
+        p.pos = wrapped.pos;
+        nextVirtual += Math.round(wrapped.shift / ITEM_HEIGHT);
+      }
+    }
+    const maxIdx = renderedOptions.length - 1;
+    const clamped = Math.max(0, Math.min(maxIdx, nextVirtual));
+    p.snapTarget = clamped * ITEM_HEIGHT;
+    p.mode = 'snap';
+    startPhysicsLoop();
+  };
+
+  useLayoutEffect(() => {
+    const target = ((loop ? LOOP_MIDDLE_CYCLE * baseLen : 0) + selectedIndex) * ITEM_HEIGHT;
+    physicsRef.current.pos = target;
+    physicsRef.current.snapTarget = target;
+    physicsRef.current.velocity = 0;
+    physicsRef.current.mode = 'idle';
+    const el = scrollerRef.current;
+    if (el) el.scrollTop = target;
+    setScrollTop(target);
+    lastCommittedRef.current = value;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopPhysicsLoop();
+      if (wheelSnapTimerRef.current) clearTimeout(wheelSnapTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (value === lastCommittedRef.current) return;
+    const p = physicsRef.current;
+    let targetVirtual = selectedIndex;
+    if (loop) {
+      const currentVirtual = Math.round(p.pos / ITEM_HEIGHT);
+      const currentBase = ((currentVirtual % baseLen) + baseLen) % baseLen;
+      let diff = selectedIndex - currentBase;
+      if (diff > baseLen / 2) diff -= baseLen;
+      if (diff < -baseLen / 2) diff += baseLen;
+      targetVirtual = currentVirtual + diff;
+    }
+
+    const target = targetVirtual * ITEM_HEIGHT;
+    lastCommittedRef.current = value;
+    if (Math.abs(p.pos - target) > 1.5) {
+      p.snapTarget = target;
+      p.mode = 'snap';
+      startPhysicsLoop();
+    }
+  }, [selectedIndex, value, loop, baseLen]);
+
+  // Smooth kinetic mouse-wheel & trackpad handling
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (dragRef.current) return;
+
+      const deltaUnit =
+        e.deltaMode === 1 ? e.deltaY * 28 : e.deltaMode === 2 ? e.deltaY * WHEEL_HEIGHT : e.deltaY;
+      if (!deltaUnit) return;
+
+      const p = physicsRef.current;
+      if (wheelSnapTimerRef.current) {
+        clearTimeout(wheelSnapTimerRef.current);
+        wheelSnapTimerRef.current = null;
+      }
+
+      if (Math.abs(deltaUnit) < 28) {
+        // High-resolution trackpad micro-deltas: track immediately + carry light inertia
+        let nextPos = p.pos + deltaUnit * 0.55;
+        if (loop) {
+          nextPos = wrapLoopPos(nextPos).pos;
+        } else if (nextPos < 0) {
+          nextPos = Math.max(-ITEM_HEIGHT * 0.65, nextPos * 0.35);
+        } else if (nextPos > maxLinearPos) {
+          nextPos = Math.min(maxLinearPos + ITEM_HEIGHT * 0.65, maxLinearPos + (nextPos - maxLinearPos) * 0.35);
+        }
+        p.pos = nextPos;
+        p.velocity = Math.max(-2.6, Math.min(2.6, p.velocity * 0.55 + deltaUnit * 0.015));
+        p.mode = 'coast';
+        syncDomPos(p.pos);
+
+        wheelSnapTimerRef.current = setTimeout(() => {
+          if (physicsRef.current.mode === 'coast' && Math.abs(physicsRef.current.velocity) < 0.25) {
+            const rawTarget = Math.round(physicsRef.current.pos / ITEM_HEIGHT) * ITEM_HEIGHT;
+            physicsRef.current.snapTarget = loop ? rawTarget : Math.max(0, Math.min(maxLinearPos, rawTarget));
+            physicsRef.current.mode = 'snap';
+            startPhysicsLoop();
+          }
+        }, 70);
+        startPhysicsLoop();
+      } else {
+        // Notched mouse wheel or flick: add kinetic velocity impulse
+        const impulse = Math.sign(deltaUnit) * Math.min(1.45, Math.max(0.32, Math.abs(deltaUnit) * 0.0085));
+        const sameDir = p.velocity === 0 || Math.sign(p.velocity) === Math.sign(impulse);
+        p.velocity = sameDir
+          ? Math.max(-3.0, Math.min(3.0, p.velocity * 0.72 + impulse))
+          : impulse;
+        p.mode = 'coast';
+        startPhysicsLoop();
+      }
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [loop, maxLinearPos, cyclePx]);
 
   const renderedOptions = useMemo(() => {
     const cycles = loop ? LOOP_REPEAT_COUNT : 1;
@@ -78,144 +339,118 @@ function WheelColumn<T extends string | number>({
     return items;
   }, [options, baseLen, loop]);
 
-  const initialVirtualIndex = (loop ? LOOP_MIDDLE_CYCLE * baseLen : 0) + selectedIndex;
-  const [scrollTop, setScrollTop] = useState(() => initialVirtualIndex * ITEM_HEIGHT);
-  const [dragging, setDragging] = useState(false);
-
-  useLayoutEffect(() => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    const target = ((loop ? LOOP_MIDDLE_CYCLE * baseLen : 0) + selectedIndex) * ITEM_HEIGHT;
-    el.scrollTop = target;
-    setScrollTop(target);
-    lastCommittedRef.current = value;
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (recenterTimerRef.current) clearTimeout(recenterTimerRef.current);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (value === lastCommittedRef.current) return;
-    const el = scrollerRef.current;
-    if (!el) return;
-
-    let targetVirtual = selectedIndex;
-    if (loop) {
-      const currentVirtual = Math.round(el.scrollTop / ITEM_HEIGHT);
-      const currentBase = ((currentVirtual % baseLen) + baseLen) % baseLen;
-      let diff = selectedIndex - currentBase;
-      if (diff > baseLen / 2) diff -= baseLen;
-      if (diff < -baseLen / 2) diff += baseLen;
-      targetVirtual = currentVirtual + diff;
-    }
-
-    const target = targetVirtual * ITEM_HEIGHT;
-    if (Math.abs(el.scrollTop - target) > 2) {
-      el.scrollTo({ top: target, behavior: 'smooth' });
-      setScrollTop(target);
-    }
-    lastCommittedRef.current = value;
-  }, [selectedIndex, value, loop, baseLen]);
-
-  const scheduleRecenter = () => {
-    if (!loop) return;
-    if (recenterTimerRef.current) clearTimeout(recenterTimerRef.current);
-    recenterTimerRef.current = setTimeout(() => {
-      const el = scrollerRef.current;
-      if (!el || dragStateRef.current?.active) return;
-      const currentVirtual = Math.round(el.scrollTop / ITEM_HEIGHT);
-      const currentCycle = Math.floor(currentVirtual / baseLen);
-      if (currentCycle <= 2 || currentCycle >= LOOP_REPEAT_COUNT - 3) {
-        const shift = (LOOP_MIDDLE_CYCLE - currentCycle) * baseLen * ITEM_HEIGHT;
-        isRecenteringRef.current = true;
-        el.scrollTop = el.scrollTop + shift;
-        setScrollTop(el.scrollTop);
-        requestAnimationFrame(() => {
-          isRecenteringRef.current = false;
-        });
-      }
-    }, 150);
-  };
-
-  const commitFromVirtualIndex = (virtualIdx: number) => {
-    const baseIdx = ((virtualIdx % baseLen) + baseLen) % baseLen;
-    const next = options[baseIdx];
-    if (next && next.value !== lastCommittedRef.current) {
-      lastCommittedRef.current = next.value;
-      onChange(next.value);
-    }
-  };
-
-  const handleScroll = () => {
-    if (isRecenteringRef.current) return;
-    const el = scrollerRef.current;
-    if (!el) return;
-    const top = el.scrollTop;
-    lastUserScrollAtRef.current = Date.now();
-    setScrollTop(top);
-    commitFromVirtualIndex(Math.round(top / ITEM_HEIGHT));
-    scheduleRecenter();
-  };
-
-  const scrollToVirtualIndex = (virtualIdx: number) => {
-    const el = scrollerRef.current;
-    const maxIdx = renderedOptions.length - 1;
-    const clamped = Math.max(0, Math.min(maxIdx, virtualIdx));
-    const target = clamped * ITEM_HEIGHT;
-    lastUserScrollAtRef.current = Date.now();
-    if (el) {
-      el.scrollTo({ top: target, behavior: 'smooth' });
-    }
-    commitFromVirtualIndex(clamped);
-    scheduleRecenter();
-  };
-
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
-    const el = scrollerRef.current;
-    if (!el) return;
-    dragStateRef.current = {
-      active: true,
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    stopPhysicsLoop();
+    if (wheelSnapTimerRef.current) {
+      clearTimeout(wheelSnapTimerRef.current);
+      wheelSnapTimerRef.current = null;
+    }
+
+    const p = physicsRef.current;
+    if (loop) {
+      const wrapped = wrapLoopPos(p.pos);
+      if (wrapped.shift !== 0) {
+        p.pos = wrapped.pos;
+        syncDomPos(p.pos);
+      }
+    }
+    p.velocity = 0;
+    p.mode = 'drag';
+
+    dragRef.current = {
       pointerId: e.pointerId,
       startY: e.clientY,
-      startScrollTop: el.scrollTop,
+      startPos: p.pos,
       moved: false,
+      samples: [{ y: e.clientY, t: performance.now() }],
     };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragStateRef.current;
+    const drag = dragRef.current;
     const el = scrollerRef.current;
-    if (!drag || !drag.active || !el) return;
+    if (!drag || !el || drag.pointerId !== e.pointerId) return;
+
     const deltaY = e.clientY - drag.startY;
     if (!drag.moved && Math.abs(deltaY) > 4) {
       drag.moved = true;
       setDragging(true);
-      el.setPointerCapture(drag.pointerId);
+      try {
+        el.setPointerCapture(drag.pointerId);
+      } catch {
+        // Ignore capture failures on synthetic/detached pointers
+      }
     }
+
+    const now = performance.now();
+    drag.samples.push({ y: e.clientY, t: now });
+    while (drag.samples.length > 6 && now - drag.samples[0]!.t > 95) {
+      drag.samples.shift();
+    }
+
     if (drag.moved) {
-      lastUserScrollAtRef.current = Date.now();
-      el.scrollTop = drag.startScrollTop - deltaY;
+      let rawPos = drag.startPos - deltaY;
+      if (loop) {
+        const wrapped = wrapLoopPos(rawPos);
+        if (wrapped.shift !== 0) {
+          drag.startPos += wrapped.shift;
+          rawPos = wrapped.pos;
+        }
+      } else {
+        // Soft rubber-band stretch beyond edges
+        if (rawPos < 0) rawPos *= 0.3;
+        else if (rawPos > maxLinearPos) rawPos = maxLinearPos + (rawPos - maxLinearPos) * 0.3;
+      }
+      physicsRef.current.pos = rawPos;
+      syncDomPos(rawPos);
     }
   };
 
-  const finishDrag = () => {
-    const drag = dragStateRef.current;
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
     const el = scrollerRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+
     const wasDragged = drag.moved;
-    if (wasDragged && el && el.hasPointerCapture(drag.pointerId)) {
-      el.releasePointerCapture(drag.pointerId);
-    }
-    dragStateRef.current = null;
-    setDragging(false);
     if (wasDragged && el) {
-      const idx = Math.max(0, Math.min(renderedOptions.length - 1, Math.round(el.scrollTop / ITEM_HEIGHT)));
-      el.scrollTo({ top: idx * ITEM_HEIGHT, behavior: 'smooth' });
-      scheduleRecenter();
+      try {
+        if (el.hasPointerCapture(drag.pointerId)) el.releasePointerCapture(drag.pointerId);
+      } catch {
+        // Ignore release errors
+      }
+    }
+
+    const now = performance.now();
+    const samples = drag.samples.filter((s) => now - s.t <= 110);
+    let releaseVelocity = 0;
+    if (wasDragged && samples.length >= 2) {
+      const first = samples[0]!;
+      const last = samples[samples.length - 1]!;
+      const dt = last.t - first.t;
+      if (dt > 4 && now - last.t < 75) {
+        releaseVelocity = Math.max(-3.4, Math.min(3.4, (first.y - last.y) / dt));
+      }
+    }
+
+    dragRef.current = null;
+    setDragging(false);
+
+    if (wasDragged) {
+      const p = physicsRef.current;
+      if (Math.abs(releaseVelocity) >= 0.12) {
+        p.velocity = releaseVelocity;
+        p.mode = 'coast';
+        startPhysicsLoop();
+      } else {
+        const rawTarget = Math.round(p.pos / ITEM_HEIGHT) * ITEM_HEIGHT;
+        p.snapTarget = loop ? rawTarget : Math.max(0, Math.min(maxLinearPos, rawTarget));
+        p.velocity = releaseVelocity;
+        p.mode = 'snap';
+        startPhysicsLoop();
+      }
+    } else {
+      physicsRef.current.mode = 'idle';
     }
   };
 
@@ -226,28 +461,26 @@ function WheelColumn<T extends string | number>({
       tabIndex={0}
       aria-label={ariaLabel}
       className="scroll-wheel-col"
-      onScroll={handleScroll}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
       onKeyDown={(e) => {
-        const el = scrollerRef.current;
-        const currentVirtual = el ? Math.round(el.scrollTop / ITEM_HEIGHT) : initialVirtualIndex;
+        const currentVirtual = Math.round(physicsRef.current.pos / ITEM_HEIGHT);
         if (e.key === 'ArrowDown') {
           e.preventDefault();
-          scrollToVirtualIndex(currentVirtual + 1);
+          snapToVirtualIndex(currentVirtual + 1);
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
-          scrollToVirtualIndex(currentVirtual - 1);
+          snapToVirtualIndex(currentVirtual - 1);
         }
       }}
       style={{
         flex,
         height: WHEEL_HEIGHT,
         overflowY: 'auto',
-        scrollSnapType: dragging ? 'none' : 'y mandatory',
-        WebkitOverflowScrolling: 'touch',
+        scrollSnapType: 'none',
+        touchAction: 'none',
         paddingTop: PADDING_Y,
         paddingBottom: PADDING_Y,
         position: 'relative',
@@ -273,11 +506,10 @@ function WheelColumn<T extends string | number>({
             type="button"
             role="option"
             aria-selected={isCenter && option.value === value}
-            onClick={() => scrollToVirtualIndex(virtualIndex)}
+            onClick={() => snapToVirtualIndex(virtualIndex)}
             style={{
               width: '100%',
               height: ITEM_HEIGHT,
-              scrollSnapAlign: 'center',
               border: 'none',
               backgroundColor: 'transparent',
               padding: 0,

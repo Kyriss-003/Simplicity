@@ -11,8 +11,10 @@ import type { NoteTab } from '../components/notes/NoteTabs';
 import { TemplatesModal, type TemplatesModalInitialView } from '../components/notes/TemplatesModal';
 import { CustomizeOverview } from '../components/overview/CustomizeOverview';
 import { ConfirmDialog } from '../components/shared/ConfirmDialog';
+import { ConflictResolutionModal } from '../components/shared/ConflictResolutionModal';
 import type { ContextMenuAction } from '../components/shared/ContextMenu';
 import { ImportExportModal, type PortabilityTab } from '../components/shared/ImportExportModal';
+import { KeyboardShortcutsModal } from '../components/shared/KeyboardShortcutsModal';
 import { MoveToModal } from '../components/shared/MoveToModal';
 import { SearchModal } from '../components/shared/SearchModal';
 import { SEARCH_RESULT_LIMIT, type SearchResult } from '../components/shared/SidebarSearch';
@@ -20,6 +22,17 @@ import { TagEditorModal } from '../components/shared/TagEditorModal';
 import { searchLocalNotesAndFolders } from '../components/shared/searchUtils';
 import type { ImportedFolderItem, ImportedNoteItem } from '../db/portability';
 import { ROOT_FOLDER_ID } from '../db/storage';
+import {
+  loadSyncedScratch,
+  loadSyncedTasks,
+  resolveNoteConflict,
+  saveSyncedScratch,
+  saveSyncedTasks,
+  subscribeSyncConflicts,
+  subscribeSyncRefresh,
+  type ConflictResolutionChoice,
+  type NoteConflict,
+} from '../db/supabaseSync';
 import { recoverPendingDrafts, useNoteAutoSave } from '../hooks/useNoteAutoSave';
 import { AgendaScreen } from './AgendaScreen';
 import { NotesScreen } from './NotesScreen';
@@ -27,15 +40,13 @@ import { OverviewScreen, type TagCount } from './OverviewScreen';
 import { SettingsScreen, type SettingsHandle } from './SettingsScreen';
 import { useAuthStore } from '../store/useAuthStore';
 import { useEventStore } from '../store/useEventStore';
-import { useNoteStore } from '../store/useNoteStore';
+import { ARCHIVE_FOLDER_ID, useNoteStore } from '../store/useNoteStore';
 import { usePrefsStore } from '../store/usePrefsStore';
 import { useTemplateStore } from '../store/useTemplateStore';
 import { Layout, THEMES, withAccent } from '../theme';
 import type { Event, Folder, Note, NoteTemplate, ScreenKey, Task } from '../types';
 import { buildFolderTree, collectSubtreeIds, copyToClipboard, deriveTitle, greeting } from '../utils';
 
-const TASKS_STORAGE_KEY = 'simplicity_tasks_v1';
-const SCRATCH_STORAGE_KEY = 'simplicity_scratch_v1';
 const EDITOR_SESSION_KEY = 'simplicity_editor_session_v1';
 
 interface EditorSession {
@@ -67,24 +78,11 @@ const DEFAULT_TASKS: Task[] = [
 ];
 
 function loadInitialTasks(): Task[] {
-  try {
-    const raw = localStorage.getItem(TASKS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Task[];
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {
-    // fallback to defaults
-  }
-  return DEFAULT_TASKS;
+  return loadSyncedTasks(DEFAULT_TASKS);
 }
 
 function loadInitialScratch(): string {
-  try {
-    return localStorage.getItem(SCRATCH_STORAGE_KEY) ?? '';
-  } catch {
-    return '';
-  }
+  return loadSyncedScratch().text;
 }
 
 export default function HomeScreen() {
@@ -92,6 +90,7 @@ export default function HomeScreen() {
 
   const notes = useNoteStore((s) => s.notes);
   const allNotes = useNoteStore((s) => s.allNotes);
+  const archivedNotes = useNoteStore((s) => s.archivedNotes);
   const folders = useNoteStore((s) => s.folders);
   const isLoadingNotes = useNoteStore((s) => s.isLoading);
   const selectedFolderId = useNoteStore((s) => s.selectedFolderId);
@@ -102,8 +101,12 @@ export default function HomeScreen() {
   const createNote = useNoteStore((s) => s.createNote);
   const updateNote = useNoteStore((s) => s.updateNote);
   const togglePinNote = useNoteStore((s) => s.togglePinNote);
+  const archiveNote = useNoteStore((s) => s.archiveNote);
+  const restoreNote = useNoteStore((s) => s.restoreNote);
   const importNotes = useNoteStore((s) => s.importNotes);
   const syncNoteInState = useNoteStore((s) => s.syncNoteInState);
+  const applyNoteOrder = useNoteStore((s) => s.applyNoteOrder);
+  const reorderNotes = useNoteStore((s) => s.reorderNotes);
   const softDeleteNote = useNoteStore((s) => s.softDeleteNote);
   const duplicateNote = useNoteStore((s) => s.duplicateNote);
   const moveNote = useNoteStore((s) => s.moveNote);
@@ -141,8 +144,10 @@ export default function HomeScreen() {
   const showSectionTitles = usePrefsStore((s) => s.showSectionTitles);
   const displayName = usePrefsStore((s) => s.displayName);
   const notesLayout = usePrefsStore((s) => s.notesLayout);
+  const noteOrder = usePrefsStore((s) => s.noteOrder);
 
   const initializePrefs = usePrefsStore((s) => s.initialize);
+  const refreshPrefsFromStorage = usePrefsStore((s) => s.refreshFromStorage);
   const setThemeName = usePrefsStore((s) => s.setThemeName);
   const setDisplayName = usePrefsStore((s) => s.setDisplayName);
   const setSidebarWidth = usePrefsStore((s) => s.setSidebarWidth);
@@ -151,6 +156,7 @@ export default function HomeScreen() {
   const commitListWidth = usePrefsStore((s) => s.commitListWidth);
   const toggleSection = usePrefsStore((s) => s.toggleSection);
   const reorderSections = usePrefsStore((s) => s.reorderSections);
+  const setNoteOrder = usePrefsStore((s) => s.setNoteOrder);
 
   const theme = useMemo(() => withAccent(THEMES[themeName], accent), [themeName, accent]);
 
@@ -168,6 +174,7 @@ export default function HomeScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [modalSearchQuery, setModalSearchQuery] = useState('');
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
 
   const initialSession = useMemo(loadEditorSession, []);
   const [openNoteIds, setOpenNoteIds] = useState<number[]>(initialSession.openNoteIds);
@@ -222,10 +229,15 @@ export default function HomeScreen() {
   } | null>(null);
   const templateInsertSeqRef = useRef(0);
 
+  const [syncConflicts, setSyncConflicts] = useState<NoteConflict[]>([]);
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
+  const seenConflictKeysRef = useRef<Set<string>>(new Set());
+
   const settingsRef = useRef<SettingsHandle>(null);
 
   const {
     saveStatus,
+    lastSavedAt,
     scheduleSave,
     flush: flushPendingSave,
     flushSync: flushPendingSync,
@@ -239,6 +251,67 @@ export default function HomeScreen() {
     void initializeEvents();
     void initializeTemplates();
   }, [initializePrefs, initializeNotes, initializeEvents, initializeTemplates]);
+
+  useEffect(() => {
+    applyNoteOrder(noteOrder);
+  }, [noteOrder, applyNoteOrder]);
+
+  useEffect(() => {
+    return subscribeSyncConflicts((list) => {
+      setSyncConflicts(list);
+      if (list.length === 0) {
+        setConflictModalOpen(false);
+        seenConflictKeysRef.current.clear();
+        return;
+      }
+      let hasNew = false;
+      for (const item of list) {
+        const key = `${item.uuid}:${item.local.updatedAt}:${item.remote.updatedAt}`;
+        if (!seenConflictKeysRef.current.has(key)) {
+          seenConflictKeysRef.current.add(key);
+          hasNew = true;
+        }
+      }
+      if (hasNew) {
+        setConflictModalOpen(true);
+      }
+    });
+  }, []);
+
+  const handleResolveConflict = useCallback(
+    async (uuid: string, choice: ConflictResolutionChoice) => {
+      const target = syncConflicts.find((c) => c.uuid === uuid);
+      if (target) {
+        discardPendingForNote(target.localId);
+      }
+      await resolveNoteConflict(uuid, choice);
+      await initializeNotes();
+    },
+    [syncConflicts, discardPendingForNote, initializeNotes]
+  );
+
+  useEffect(() => {
+    return subscribeSyncRefresh((payload) => {
+      if (payload.foldersUpdated || payload.notesUpdated) {
+        void initializeNotes().then(() => setNotesLoaded(true));
+      }
+      if (payload.eventsUpdated) {
+        void initializeEvents();
+      }
+      if (payload.prefsUpdated) {
+        void refreshPrefsFromStorage();
+      }
+      if (payload.templatesUpdated) {
+        void initializeTemplates();
+      }
+      if (payload.tasksUpdated) {
+        setTasks(loadSyncedTasks(DEFAULT_TASKS));
+      }
+      if (payload.scratchUpdated) {
+        setScratch(loadSyncedScratch().text);
+      }
+    });
+  }, [initializeNotes, initializeEvents, initializeTemplates, refreshPrefsFromStorage]);
 
   const [greetingHour, setGreetingHour] = useState(() => new Date().getHours());
 
@@ -266,20 +339,25 @@ export default function HomeScreen() {
     document.body.style.color = theme.text;
   }, [theme.accent, theme.background, theme.text]);
 
+  const tasksMountedRef = useRef(false);
+  const prevTasksRef = useRef<Task[]>(tasks);
   useEffect(() => {
-    try {
-      localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(tasks));
-    } catch {
-      // ignore
+    if (!tasksMountedRef.current) {
+      tasksMountedRef.current = true;
+      prevTasksRef.current = tasks;
+      return;
     }
+    saveSyncedTasks(tasks, prevTasksRef.current);
+    prevTasksRef.current = tasks;
   }, [tasks]);
 
+  const scratchMountedRef = useRef(false);
   useEffect(() => {
-    try {
-      localStorage.setItem(SCRATCH_STORAGE_KEY, scratch);
-    } catch {
-      // ignore
+    if (!scratchMountedRef.current) {
+      scratchMountedRef.current = true;
+      return;
     }
+    saveSyncedScratch(scratch);
   }, [scratch]);
 
   useEffect(() => {
@@ -295,7 +373,10 @@ export default function HomeScreen() {
 
   useEffect(() => {
     if (!notesLoaded) return;
-    const liveIds = new Set(allNotes.map((n) => n.id));
+    const liveIds = new Set([
+      ...allNotes.map((n) => n.id),
+      ...archivedNotes.map((n) => n.id),
+    ]);
     setOpenNoteIds((prev) => {
       const next = prev.filter((id) => liveIds.has(id));
       return next.length === prev.length ? prev : next;
@@ -304,7 +385,7 @@ export default function HomeScreen() {
       if (prev !== null && liveIds.has(prev)) return prev;
       return null;
     });
-  }, [notesLoaded, allNotes]);
+  }, [notesLoaded, allNotes, archivedNotes]);
 
   useEffect(() => {
     if (activeNoteId === null) {
@@ -312,51 +393,34 @@ export default function HomeScreen() {
     }
   }, [activeNoteId]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        setSearchModalOpen((open) => !open);
-        return;
-      }
-      if (e.key.toLowerCase() === 's' && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        void flushPendingSave();
-        return;
-      }
-      if (e.key === 'Escape') {
-        if (fabOpen) setFabOpen(false);
-        if (isMobile && sidebarOpen) setSidebarOpen(false);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [fabOpen, isMobile, sidebarOpen, flushPendingSave]);
-
   const folderTree = useMemo(() => buildFolderTree(folders), [folders]);
 
   const activeNote = useMemo(
     () =>
       allNotes.find((n) => n.id === activeNoteId) ??
+      archivedNotes.find((n) => n.id === activeNoteId) ??
       notes.find((n) => n.id === activeNoteId) ??
       null,
-    [allNotes, notes, activeNoteId]
+    [allNotes, archivedNotes, notes, activeNoteId]
   );
 
   const noteTabs: NoteTab[] = useMemo(() => {
-    const byId = new Map((allNotes.length > 0 ? allNotes : notes).map((n) => [n.id, n]));
+    const byId = new Map<number, Note>();
+    for (const n of notes) byId.set(n.id, n);
+    for (const n of archivedNotes) byId.set(n.id, n);
+    for (const n of allNotes) byId.set(n.id, n);
     return openNoteIds
       .map((id) => byId.get(id))
       .filter((n): n is Note => Boolean(n))
       .map((n) => ({ id: n.id, title: n.title || 'Untitled' }));
-  }, [allNotes, notes, openNoteIds]);
+  }, [allNotes, archivedNotes, notes, openNoteIds]);
 
   const focusNote = useCallback(
     (note: Note, switchToNotes = true) => {
       flushPendingSync();
-      if (note.folderId && note.folderId !== selectedFolderId) {
-        void setSelectedFolder(note.folderId);
+      const targetFolder = note.isArchived ? ARCHIVE_FOLDER_ID : note.folderId;
+      if (targetFolder && targetFolder !== selectedFolderId) {
+        void setSelectedFolder(targetFolder);
       }
       setOpenNoteIds((prev) => (prev.includes(note.id) ? prev : [...prev, note.id]));
       setActiveNoteId(note.id);
@@ -369,9 +433,24 @@ export default function HomeScreen() {
     [flushPendingSync, isMobile, selectedFolderId, setSelectedFolder]
   );
 
+  const handleReorderNote = useCallback(
+    (fromId: number, toId: number, position: 'before' | 'after') => {
+      const nextOrder = reorderNotes(fromId, toId, position);
+      if (nextOrder) {
+        setNoteOrder(nextOrder);
+      }
+    },
+    [reorderNotes, setNoteOrder]
+  );
+
   const handleCreateNote = useCallback(
     async (folderId?: string) => {
-      const targetFolder = folderId ?? selectedFolderId ?? ROOT_FOLDER_ID;
+      const targetFolder =
+        folderId && folderId !== ARCHIVE_FOLDER_ID
+          ? folderId
+          : selectedFolderId && selectedFolderId !== ARCHIVE_FOLDER_ID
+            ? selectedFolderId
+            : ROOT_FOLDER_ID;
       const created = await createNote({
         title: 'Untitled',
         content: '# Untitled\n\n',
@@ -379,6 +458,9 @@ export default function HomeScreen() {
         folderId: targetFolder,
       });
       if (!created) return;
+      if (noteOrder.length > 0) {
+        setNoteOrder([created.uuid, ...noteOrder]);
+      }
       if (created.folderId !== selectedFolderId) {
         await setSelectedFolder(created.folderId);
       }
@@ -386,7 +468,7 @@ export default function HomeScreen() {
         focusNote(created, true);
       }
     },
-    [createNote, selectedFolderId, setSelectedFolder, openNewNote, focusNote]
+    [createNote, noteOrder, setNoteOrder, selectedFolderId, setSelectedFolder, openNewNote, focusNote]
   );
 
   const handleNoteContentChange = useCallback(
@@ -426,7 +508,9 @@ export default function HomeScreen() {
       const targetId = openNoteIds[idx + direction];
       if (targetId === undefined) return;
       const targetNote =
-        allNotes.find((n) => n.id === targetId) ?? notes.find((n) => n.id === targetId);
+        allNotes.find((n) => n.id === targetId) ??
+        archivedNotes.find((n) => n.id === targetId) ??
+        notes.find((n) => n.id === targetId);
       if (targetNote) {
         focusNote(targetNote, false);
       } else {
@@ -434,7 +518,7 @@ export default function HomeScreen() {
         setActiveNoteId(targetId);
       }
     },
-    [openNoteIds, activeNoteId, allNotes, notes, focusNote, flushPendingSync]
+    [openNoteIds, activeNoteId, allNotes, archivedNotes, notes, focusNote, flushPendingSync]
   );
 
   const performDeleteNote = useCallback(
@@ -457,7 +541,10 @@ export default function HomeScreen() {
 
   const requestDeleteNote = useCallback(
     (noteId: number) => {
-      const target = allNotes.find((n) => n.id === noteId) ?? notes.find((n) => n.id === noteId);
+      const target =
+        allNotes.find((n) => n.id === noteId) ??
+        archivedNotes.find((n) => n.id === noteId) ??
+        notes.find((n) => n.id === noteId);
       if (!confirmDelete) {
         void performDeleteNote(noteId);
         return;
@@ -472,7 +559,53 @@ export default function HomeScreen() {
         },
       });
     },
-    [allNotes, notes, confirmDelete, performDeleteNote]
+    [allNotes, archivedNotes, notes, confirmDelete, performDeleteNote]
+  );
+
+  const handleArchiveNote = useCallback(
+    async (noteId: number) => {
+      if (activeNoteId === noteId) {
+        await flushPendingSave();
+        flushPendingSync();
+      }
+      await archiveNote(noteId);
+      const idx = openNoteIds.indexOf(noteId);
+      if (idx !== -1) {
+        const next = openNoteIds.filter((id) => id !== noteId);
+        setOpenNoteIds(next);
+        if (activeNoteId === noteId) {
+          const replacement = next[Math.min(idx, next.length - 1)] ?? null;
+          setActiveNoteId(replacement);
+          if (replacement === null) setIsEditorOpen(false);
+        }
+      } else if (activeNoteId === noteId) {
+        const replacement = openNoteIds[0] ?? null;
+        setActiveNoteId(replacement);
+        if (replacement === null) setIsEditorOpen(false);
+      }
+    },
+    [activeNoteId, openNoteIds, flushPendingSave, flushPendingSync, archiveNote]
+  );
+
+  const handleRestoreNote = useCallback(
+    async (noteId: number) => {
+      if (activeNoteId === noteId) {
+        await flushPendingSave();
+        flushPendingSync();
+      }
+      const restored = await restoreNote(noteId);
+      if (restored && activeNoteId === noteId && selectedFolderId === ARCHIVE_FOLDER_ID) {
+        await setSelectedFolder(restored.folderId);
+      }
+    },
+    [
+      activeNoteId,
+      flushPendingSave,
+      flushPendingSync,
+      restoreNote,
+      selectedFolderId,
+      setSelectedFolder,
+    ]
   );
 
   const performDeleteFolder = useCallback(
@@ -531,15 +664,28 @@ export default function HomeScreen() {
         void togglePinNote(id);
       },
       onMove: (id) => {
-        const note = allNotes.find((n) => n.id === id) ?? notes.find((n) => n.id === id);
+        const note =
+          allNotes.find((n) => n.id === id) ??
+          archivedNotes.find((n) => n.id === id) ??
+          notes.find((n) => n.id === id);
         if (note) setMoveTarget({ kind: 'note', id: note.id, currentFolderId: note.folderId });
       },
       onDuplicate: (id) => {
-        void duplicateNote(id);
+        void duplicateNote(id).then((created) => {
+          if (created && noteOrder.length > 0) {
+            setNoteOrder([created.uuid, ...noteOrder]);
+          }
+        });
+      },
+      onArchive: (id) => {
+        void handleArchiveNote(id);
       },
       onDelete: (id) => requestDeleteNote(id),
       onCopyContent: (id) => {
-        const note = allNotes.find((n) => n.id === id) ?? notes.find((n) => n.id === id);
+        const note =
+          allNotes.find((n) => n.id === id) ??
+          archivedNotes.find((n) => n.id === id) ??
+          notes.find((n) => n.id === id);
         if (note) void copyToClipboard(note.content);
       },
       onEditTags: (id) => setEditingTagsNoteId(id),
@@ -548,10 +694,14 @@ export default function HomeScreen() {
       activeNoteId,
       flushPendingSync,
       allNotes,
+      archivedNotes,
       notes,
       updateNote,
       togglePinNote,
       duplicateNote,
+      noteOrder,
+      setNoteOrder,
+      handleArchiveNote,
       requestDeleteNote,
     ]
   );
@@ -629,10 +779,12 @@ export default function HomeScreen() {
       const noteId = Number(result.key.replace(/^note:/, ''));
       const found =
         searchableNotes.find((n) => n.id === noteId) ??
+        archivedNotes.find((n) => n.id === noteId) ??
         notes.find((n) => n.id === noteId);
       if (found) {
-        if (found.folderId !== selectedFolderId) {
-          await setSelectedFolder(found.folderId);
+        const targetFolder = found.isArchived ? ARCHIVE_FOLDER_ID : found.folderId;
+        if (targetFolder !== selectedFolderId) {
+          await setSelectedFolder(targetFolder);
         }
         focusNote(found, true);
       }
@@ -642,32 +794,40 @@ export default function HomeScreen() {
   const handleAddTask = () => {
     const trimmed = newTask.trim();
     if (!trimmed) return;
+    const now = new Date().toISOString();
     setTasks((prev) => [
-      { id: Date.now(), label: trimmed, sourceNote: 'Quick task', done: false },
+      { id: Date.now(), label: trimmed, sourceNote: 'Quick task', done: false, updatedAt: now },
       ...prev,
     ]);
     setNewTask('');
   };
 
   const handleToggleTask = (id: number) => {
-    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)));
+    const now = new Date().toISOString();
+    setTasks((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, done: !t.done, updatedAt: now } : t))
+    );
   };
 
   const handleSaveScratchToFolder = async (folderId: string) => {
     const trimmed = scratch.trim();
     if (!trimmed) return;
+    const targetFolderId = folderId === ARCHIVE_FOLDER_ID ? ROOT_FOLDER_ID : folderId;
     const derived = deriveTitle(trimmed);
     const firstLine = trimmed.split('\n')[0]?.replace(/^#+\s*/, '').trim() || 'Scratch note';
     const created = await createNote({
       title: derived || firstLine.slice(0, 48),
       content: trimmed,
       tags: [],
-      folderId,
+      folderId: targetFolderId,
     });
     setSaveScratchOpen(false);
     setScratch('');
     if (created) {
-      await setSelectedFolder(folderId);
+      if (noteOrder.length > 0) {
+        setNoteOrder([created.uuid, ...noteOrder]);
+      }
+      await setSelectedFolder(targetFolderId);
       if (openNewNote) focusNote(created, true);
     }
   };
@@ -683,7 +843,9 @@ export default function HomeScreen() {
 
   const handleExportData = async (): Promise<boolean> => {
     flushPendingSync();
-    const exportNotes = allNotes.length > 0 ? allNotes : notes;
+    const baseNotes = allNotes.length > 0 ? allNotes : notes;
+    const seen = new Set(baseNotes.map((n) => n.id));
+    const exportNotes = [...baseNotes, ...archivedNotes.filter((n) => !seen.has(n.id))];
     const payload = JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
@@ -792,7 +954,10 @@ export default function HomeScreen() {
   const handleCreateNoteFromTemplate = useCallback(
     async (resolvedTitle: string, resolvedContent: string, template: NoteTemplate) => {
       flushPendingSync();
-      const targetFolder = selectedFolderId ?? ROOT_FOLDER_ID;
+      const targetFolder =
+        selectedFolderId && selectedFolderId !== ARCHIVE_FOLDER_ID
+          ? selectedFolderId
+          : ROOT_FOLDER_ID;
       const created = await createNote({
         title: resolvedTitle || template.name || 'Untitled',
         content: resolvedContent,
@@ -800,9 +965,12 @@ export default function HomeScreen() {
         folderId: targetFolder,
       });
       if (!created) return;
+      if (noteOrder.length > 0) {
+        setNoteOrder([created.uuid, ...noteOrder]);
+      }
       focusNote(created, true);
     },
-    [flushPendingSync, selectedFolderId, createNote, focusNote]
+    [flushPendingSync, selectedFolderId, createNote, noteOrder, setNoteOrder, focusNote]
   );
 
   const handleInsertTemplateAtCursor = useCallback((resolvedContent: string) => {
@@ -868,20 +1036,114 @@ export default function HomeScreen() {
       iconName: 'upload',
       onPress: () => setPortabilityModal({ visible: true, tab: 'import' }),
     },
+    {
+      label: 'Keyboard shortcuts',
+      iconName: 'keyboard',
+      onPress: () => setShortcutsModalOpen(true),
+    },
   ];
 
   const rawFullName = user?.fullName?.trim() ?? '';
-  const isGenericUserPlaceholder = /^(workspace|user)$/i.test(rawFullName);
+  const isGenericUserPlaceholder = /^(workspace|local workspace|user|guest)$/i.test(rawFullName);
   const userName = displayName.trim() || (!isGenericUserPlaceholder ? rawFullName : '');
-  const activeFolderLabel = folders.find((f) => f.id === selectedFolderId)?.label ?? 'Notes';
+  const activeFolderLabel =
+    selectedFolderId === ARCHIVE_FOLDER_ID
+      ? 'Archive'
+      : (folders.find((f) => f.id === selectedFolderId)?.label ?? 'Notes');
 
-  const handleSelectNav = (key: ScreenKey) => {
-    if (activeNav === 'Notes' && key !== 'Notes') {
-      flushPendingSync();
-    }
-    setActiveNav(key);
-    if (isMobile) setSidebarOpen(false);
-  };
+  const handleSelectNav = useCallback(
+    (key: ScreenKey) => {
+      if (activeNav === 'Notes' && key !== 'Notes') {
+        flushPendingSync();
+      }
+      setActiveNav(key);
+      if (isMobile) setSidebarOpen(false);
+    },
+    [activeNav, flushPendingSync, isMobile]
+  );
+
+  useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const mod = e.metaKey || e.ctrlKey;
+
+      if (mod && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchModalOpen((open) => !open);
+        return;
+      }
+      if (mod && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void flushPendingSave();
+        return;
+      }
+      if (mod && !e.altKey && (e.code === 'Slash' || e.key === '/' || e.key === '?')) {
+        e.preventDefault();
+        setShortcutsModalOpen((open) => !open);
+        return;
+      }
+      if (
+        !mod &&
+        !e.altKey &&
+        e.key === '?' &&
+        !isEditableTarget(e.target) &&
+        !isEditableTarget(document.activeElement)
+      ) {
+        e.preventDefault();
+        setShortcutsModalOpen((open) => !open);
+        return;
+      }
+      if (e.altKey && !mod && !e.shiftKey && e.code === 'KeyN') {
+        e.preventDefault();
+        void handleCreateNote();
+        return;
+      }
+      if (mod && !e.altKey && !e.shiftKey && e.code === 'Backslash') {
+        e.preventDefault();
+        setSidebarOpen((open) => !open);
+        return;
+      }
+      if (e.altKey && !mod && !e.shiftKey) {
+        const navByDigit: Record<string, ScreenKey> = {
+          Digit1: 'Overview',
+          Digit2: 'Notes',
+          Digit3: 'Agenda',
+          Digit4: 'Settings',
+        };
+        const targetNav = navByDigit[e.code];
+        if (targetNav) {
+          e.preventDefault();
+          handleSelectNav(targetNav);
+          return;
+        }
+      }
+      if (e.key === 'Escape') {
+        if (shortcutsModalOpen) {
+          setShortcutsModalOpen(false);
+          return;
+        }
+        if (fabOpen) setFabOpen(false);
+        if (isMobile && sidebarOpen) setSidebarOpen(false);
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [
+    fabOpen,
+    isMobile,
+    sidebarOpen,
+    shortcutsModalOpen,
+    flushPendingSave,
+    handleCreateNote,
+    handleSelectNav,
+  ]);
 
   const showTopHeader = activeNav === 'Overview' || activeNav === 'Settings';
   const showCapsuleDock = activeNav !== 'Settings';
@@ -958,6 +1220,18 @@ export default function HomeScreen() {
                 searchResults={searchResults}
                 onSelectSearchResult={handleSelectSearchResult}
                 onCloseSearch={() => setSearchQuery('')}
+                onOpenShortcuts={() => {
+                  setSidebarOpen(false);
+                  setShortcutsModalOpen(true);
+                }}
+                archivedCount={archivedNotes.length}
+                isArchiveSelected={activeNav === 'Notes' && selectedFolderId === ARCHIVE_FOLDER_ID}
+                onSelectArchive={() => {
+                  void setSelectedFolder(ARCHIVE_FOLDER_ID);
+                  setActiveNav('Notes');
+                  setIsEditorOpen(false);
+                  setSidebarOpen(false);
+                }}
               />
             </div>
           </>
@@ -995,6 +1269,14 @@ export default function HomeScreen() {
             searchResults={searchResults}
             onSelectSearchResult={handleSelectSearchResult}
             onCloseSearch={() => setSearchQuery('')}
+            onOpenShortcuts={() => setShortcutsModalOpen(true)}
+            archivedCount={archivedNotes.length}
+            isArchiveSelected={activeNav === 'Notes' && selectedFolderId === ARCHIVE_FOLDER_ID}
+            onSelectArchive={() => {
+              void setSelectedFolder(ARCHIVE_FOLDER_ID);
+              setActiveNav('Notes');
+              setIsEditorOpen(false);
+            }}
           />
         )
       ) : null}
@@ -1037,6 +1319,7 @@ export default function HomeScreen() {
             }
             onToggleSidebar={() => setSidebarOpen((o) => !o)}
             menuActions={activeNav === 'Overview' ? overviewMenuActions : undefined}
+            onOpenSyncConflicts={() => setConflictModalOpen(true)}
           />
         ) : null}
 
@@ -1084,6 +1367,10 @@ export default function HomeScreen() {
             onScratchChange={setScratch}
             onSaveScratch={() => setSaveScratchOpen(true)}
             showSectionTitles={showSectionTitles}
+            onReloadApp={async () => {
+              await flushPendingSave();
+              flushPendingSync();
+            }}
           />
         ) : null}
 
@@ -1103,7 +1390,10 @@ export default function HomeScreen() {
             isListCollapsed={isListCollapsed}
             onSelect={(note) => focusNote(note, false)}
             onSelectTab={(id) => {
-              const found = allNotes.find((n) => n.id === id) ?? notes.find((n) => n.id === id);
+              const found =
+                allNotes.find((n) => n.id === id) ??
+                archivedNotes.find((n) => n.id === id) ??
+                notes.find((n) => n.id === id);
               if (found) focusNote(found, false);
             }}
             onCloseTab={handleCloseTab}
@@ -1122,12 +1412,22 @@ export default function HomeScreen() {
               if (activeNote) requestDeleteNote(activeNote.id);
             }}
             saveStatus={saveStatus}
+            lastSavedAt={lastSavedAt}
             onSaveNow={() => void flushPendingSave()}
             onMoveNote={(noteId) => {
-              const n = allNotes.find((item) => item.id === noteId) ?? notes.find((item) => item.id === noteId);
+              const n =
+                allNotes.find((item) => item.id === noteId) ??
+                archivedNotes.find((item) => item.id === noteId) ??
+                notes.find((item) => item.id === noteId);
               if (n) setMoveTarget({ kind: 'note', id: n.id, currentFolderId: n.folderId });
             }}
-            onDuplicateNote={(noteId) => void duplicateNote(noteId)}
+            onDuplicateNote={(noteId) => {
+              void duplicateNote(noteId).then((created) => {
+                if (created && noteOrder.length > 0) {
+                  setNoteOrder([created.uuid, ...noteOrder]);
+                }
+              });
+            }}
             onDeleteNote={requestDeleteNote}
             onRenameNote={(noteId, title) => {
               if (activeNoteId === noteId) flushPendingSync();
@@ -1150,6 +1450,22 @@ export default function HomeScreen() {
             }
             onCreateNoteFromTemplate={handleCreateNoteFromTemplate}
             insertRequest={templateInsertRequest}
+            onOpenSyncConflicts={() => setConflictModalOpen(true)}
+            onReorderNote={handleReorderNote}
+            onOpenShortcuts={() => setShortcutsModalOpen(true)}
+            folders={folders}
+            isArchiveView={selectedFolderId === ARCHIVE_FOLDER_ID}
+            archivedCount={archivedNotes.length}
+            onArchiveNote={(noteId) => void handleArchiveNote(noteId)}
+            onRestoreNote={(noteId) => void handleRestoreNote(noteId)}
+            onOpenArchive={() => {
+              void setSelectedFolder(ARCHIVE_FOLDER_ID);
+              setIsEditorOpen(false);
+            }}
+            onExitArchive={() => {
+              void setSelectedFolder(ROOT_FOLDER_ID);
+              setIsEditorOpen(false);
+            }}
           />
         ) : null}
 
@@ -1187,6 +1503,7 @@ export default function HomeScreen() {
             onAddTask={handleAddTask}
             onToggleTask={handleToggleTask}
             onToggleSidebar={!sidebarOpen ? () => setSidebarOpen(true) : undefined}
+            onOpenSyncConflicts={() => setConflictModalOpen(true)}
           />
         ) : null}
 
@@ -1197,6 +1514,7 @@ export default function HomeScreen() {
             isMobile={isMobile}
             onExportData={handleExportData}
             onOpenPortability={(tab) => setPortabilityModal({ visible: true, tab })}
+            onOpenShortcuts={() => setShortcutsModalOpen(true)}
           />
         ) : null}
 
@@ -1260,7 +1578,12 @@ export default function HomeScreen() {
         onSelect={(folderId) => {
           if (!moveTarget) return;
           if (moveTarget.kind === 'note') {
-            void moveNote(moveTarget.id, folderId);
+            const targetNoteId = moveTarget.id;
+            void moveNote(targetNoteId, folderId).then(() => {
+              if (selectedFolderId === ARCHIVE_FOLDER_ID && activeNoteId === targetNoteId) {
+                void setSelectedFolder(folderId);
+              }
+            });
           } else {
             void moveFolder(moveTarget.id, folderId);
           }
@@ -1285,7 +1608,7 @@ export default function HomeScreen() {
         visible={saveScratchOpen}
         folders={folders}
         tree={folderTree}
-        defaultFolderId={selectedFolderId}
+        defaultFolderId={selectedFolderId === ARCHIVE_FOLDER_ID ? ROOT_FOLDER_ID : selectedFolderId}
         preview={scratch.trim() || 'Empty note'}
         onConfirm={(folderId) => void handleSaveScratchToFolder(folderId)}
         onDismiss={() => setSaveScratchOpen(false)}
@@ -1305,6 +1628,7 @@ export default function HomeScreen() {
         visible={searchModalOpen}
         theme={theme}
         notes={searchableNotes}
+        archivedNotes={archivedNotes}
         folders={folders}
         query={modalSearchQuery}
         onQueryChange={setModalSearchQuery}
@@ -1319,6 +1643,7 @@ export default function HomeScreen() {
         const editingNote =
           editingTagsNoteId !== null
             ? (allNotes.find((n) => n.id === editingTagsNoteId) ??
+                archivedNotes.find((n) => n.id === editingTagsNoteId) ??
                 notes.find((n) => n.id === editingTagsNoteId) ??
                 null)
             : null;
@@ -1345,7 +1670,7 @@ export default function HomeScreen() {
         theme={theme}
         allNotes={allNotes.length > 0 ? allNotes : notes}
         folders={folders}
-        selectedFolderId={selectedFolderId}
+        selectedFolderId={selectedFolderId === ARCHIVE_FOLDER_ID ? ROOT_FOLDER_ID : selectedFolderId}
         activeNote={activeNote}
         onFlushPending={flushPendingSync}
         onImport={handleImportNotes}
@@ -1368,6 +1693,18 @@ export default function HomeScreen() {
         onDeleteTemplate={deleteTemplate}
         onResetBuiltIns={resetBuiltInTemplates}
         onClose={() => setTemplatesModal((prev) => ({ ...prev, visible: false }))}
+      />
+      <ConflictResolutionModal
+        visible={conflictModalOpen && syncConflicts.length > 0}
+        theme={theme}
+        conflicts={syncConflicts}
+        onResolve={handleResolveConflict}
+        onDismiss={() => setConflictModalOpen(false)}
+      />
+      <KeyboardShortcutsModal
+        visible={shortcutsModalOpen}
+        theme={theme}
+        onClose={() => setShortcutsModalOpen(false)}
       />
     </div>
   );

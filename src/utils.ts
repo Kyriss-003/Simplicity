@@ -83,3 +83,94 @@ export function collectSubtreeIds(folders: Folder[], rootId: string): string[] {
   visit(rootId);
   return result;
 }
+
+export type AppBuildTarget = 'android' | 'windows' | 'linux' | 'web';
+
+export interface AppPlatformInfo {
+  target: AppBuildTarget;
+  /** True only for native/installed mobile app runtimes (Android/iOS Capacitor, RN WebView, Cordova, Android WebView, standalone mobile PWA), false for regular mobile web browser tabs. */
+  isMobileApp: boolean;
+  /** True for desktop wrappers (Electron or Tauri on Windows/Linux/macOS). */
+  isDesktopApp: boolean;
+  /** True for standard web browser builds (including mobile-sized browser viewports). */
+  isWeb: boolean;
+}
+
+interface PlatformWindow extends Window {
+  Capacitor?: {
+    isNativePlatform?: () => boolean;
+    getPlatform?: () => string;
+  };
+  ReactNativeWebView?: unknown;
+  cordova?: unknown;
+  electron?: unknown;
+  electronAPI?: unknown;
+  __TAURI__?: unknown;
+  __TAURI_INTERNALS__?: unknown;
+}
+
+export function getAppPlatform(): AppPlatformInfo {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return { target: 'web', isMobileApp: false, isDesktopApp: false, isWeb: true };
+  }
+
+  const win = window as PlatformWindow;
+  const ua = navigator.userAgent ?? '';
+  const navPlatform =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
+    navigator.platform ??
+    '';
+
+  const capPlatform = win.Capacitor?.getPlatform?.();
+  const isCapacitorNative = Boolean(
+    win.Capacitor?.isNativePlatform?.() || capPlatform === 'android' || capPlatform === 'ios'
+  );
+  const isRNWebView = Boolean(win.ReactNativeWebView);
+  const isCordova = Boolean(win.cordova);
+
+  const isAndroidUa = /\bAndroid\b/i.test(ua);
+  const isIosUa = /\b(iPhone|iPad|iPod)\b/i.test(ua);
+  const isAndroidWebView =
+    isAndroidUa &&
+    (/;\s*wv\)/i.test(ua) || (/\bVersion\/\d+\.\d+/i.test(ua) && !/\bChrome\/\d+/i.test(ua)));
+
+  const isStandaloneDisplay = Boolean(
+    win.matchMedia?.('(display-mode: standalone)').matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true
+  );
+  const isStandaloneMobilePwa = isStandaloneDisplay && (isAndroidUa || isIosUa);
+
+  const isMobileApp = Boolean(
+    isCapacitorNative || isRNWebView || isCordova || isAndroidWebView || isStandaloneMobilePwa
+  );
+
+  const isElectron = Boolean(win.electron || win.electronAPI || /\bElectron\b/i.test(ua));
+  const isTauri = Boolean(win.__TAURI__ || win.__TAURI_INTERNALS__);
+  const isDesktopApp = (isElectron || isTauri) && !isMobileApp;
+
+  const isWindows = /\bWindows\b|Win32|Win64/i.test(navPlatform) || /\bWindows\b/i.test(ua);
+  const isLinux =
+    (/\bLinux\b/i.test(navPlatform) || /\bLinux\b/i.test(ua)) && !isAndroidUa;
+
+  let target: AppBuildTarget = 'web';
+  if (capPlatform === 'android' || (isMobileApp && isAndroidUa)) {
+    target = 'android';
+  } else if (isDesktopApp && isWindows) {
+    target = 'windows';
+  } else if (isDesktopApp && isLinux) {
+    target = 'linux';
+  }
+
+  return {
+    target,
+    isMobileApp,
+    isDesktopApp,
+    isWeb: !isMobileApp && !isDesktopApp,
+  };
+}
+
+export function reloadApp(): void {
+  if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+    window.location.reload();
+  }
+}

@@ -17,7 +17,33 @@ const NOTES_KEY = 'notes_app_data';
 const FOLDERS_KEY = 'notes_app_folders';
 const EVENTS_KEY = 'notes_app_events';
 const PREFS_KEY = 'notes_app_prefs';
+const PREF_TIMESTAMPS_KEY = 'simplicity_pref_timestamps_v1';
 const SEEDED_KEY = 'simplicity_seeded_v1';
+
+export const TASKS_STORAGE_KEY = 'simplicity_tasks_v1';
+export const TASKS_META_KEY = 'simplicity_tasks_meta_v1';
+export const SCRATCH_STORAGE_KEY = 'simplicity_scratch_v1';
+export const SCRATCH_META_KEY = 'simplicity_scratch_meta_v1';
+
+type SyncDirtyListener = () => void;
+const syncDirtyListeners = new Set<SyncDirtyListener>();
+
+export function registerSyncDirtyListener(listener: SyncDirtyListener): () => void {
+  syncDirtyListeners.add(listener);
+  return () => {
+    syncDirtyListeners.delete(listener);
+  };
+}
+
+export function notifyLocalMutation(): void {
+  syncDirtyListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
 
 function makeUuid(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
@@ -26,7 +52,7 @@ function makeUuid(): string {
   return Math.random().toString(36).substring(2, 15) + Date.now().toString(36);
 }
 
-interface NoteRow {
+export interface NoteRow {
   id: number;
   uuid: string;
   title: string;
@@ -34,13 +60,15 @@ interface NoteRow {
   tags: string;
   folder_id: string;
   is_pinned?: number;
+  is_archived?: number;
   created_at: string;
   updated_at: string;
+  base_updated_at?: string;
   is_deleted: number;
   is_synced: number;
 }
 
-interface FolderRow {
+export interface FolderRow {
   id: string;
   uuid: string;
   label: string;
@@ -48,9 +76,10 @@ interface FolderRow {
   created_at: string;
   updated_at: string;
   is_deleted: number;
+  is_synced?: number;
 }
 
-interface EventRow {
+export interface EventRow {
   id: number;
   uuid: string;
   title: string;
@@ -62,6 +91,41 @@ interface EventRow {
   is_deleted: number;
   created_at: string;
   updated_at: string;
+  is_synced?: number;
+}
+
+export interface SyncedTaskItem {
+  id: number;
+  label: string;
+  sourceNote: string;
+  done: boolean;
+  updatedAt?: string;
+}
+
+export interface TaskTombstoneMap {
+  [id: string]: string; // id -> deletedAt ISO
+}
+
+export function clearWorkspaceLocalStorage(): void {
+  if (typeof localStorage === 'undefined') return;
+  const keys = [
+    NOTES_KEY,
+    FOLDERS_KEY,
+    EVENTS_KEY,
+    PREFS_KEY,
+    PREF_TIMESTAMPS_KEY,
+    SEEDED_KEY,
+    TASKS_STORAGE_KEY,
+    TASKS_META_KEY,
+    SCRATCH_STORAGE_KEY,
+    SCRATCH_META_KEY,
+    'simplicity_templates_v1',
+    'simplicity_templates_seeded_v1',
+    'simplicity_template_tombstones_v1',
+    'simplicity_editor_session_v1',
+    'simplicity_note_drafts_v1',
+  ];
+  keys.forEach((k) => localStorage.removeItem(k));
 }
 
 function ensureSeeded(): void {
@@ -84,6 +148,7 @@ function ensureSeeded(): void {
         is_deleted: 0,
         created_at: dayAgo,
         updated_at: dayAgo,
+        is_synced: 0,
       },
       {
         id: 'folder_work',
@@ -93,6 +158,7 @@ function ensureSeeded(): void {
         is_deleted: 0,
         created_at: dayAgo,
         updated_at: dayAgo,
+        is_synced: 0,
       },
       {
         id: 'folder_journal',
@@ -102,6 +168,7 @@ function ensureSeeded(): void {
         is_deleted: 0,
         created_at: dayAgo,
         updated_at: dayAgo,
+        is_synced: 0,
       },
     ];
     localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders));
@@ -170,6 +237,7 @@ function ensureSeeded(): void {
         is_deleted: 0,
         created_at: isoNow,
         updated_at: isoNow,
+        is_synced: 0,
       },
       {
         id: 2,
@@ -183,6 +251,7 @@ function ensureSeeded(): void {
         is_deleted: 0,
         created_at: isoNow,
         updated_at: isoNow,
+        is_synced: 0,
       },
     ];
     localStorage.setItem(EVENTS_KEY, JSON.stringify(events));
@@ -216,6 +285,20 @@ class NoteRepository {
     localStorage.setItem(NOTES_KEY, JSON.stringify(rows));
   }
 
+  getAllRowsRaw(): NoteRow[] {
+    return this.load();
+  }
+
+  isNoteSyncedByUuid(uuid: string): boolean {
+    const row = this.load().find((n) => n.uuid === uuid);
+    return row ? row.is_synced === 1 : true;
+  }
+
+  replaceAllRowsRaw(rows: NoteRow[]): void {
+    localStorage.setItem(SEEDED_KEY, '1');
+    this.save(rows);
+  }
+
   private toNote(row: NoteRow): Note {
     return {
       id: row.id,
@@ -225,6 +308,7 @@ class NoteRepository {
       tags: parseTags(row.tags),
       folderId: row.folder_id,
       isPinned: row.is_pinned === 1,
+      isArchived: row.is_archived === 1,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       isDeleted: row.is_deleted === 1,
@@ -234,11 +318,23 @@ class NoteRepository {
 
   async getAllNotes(folderId?: string): Promise<Note[]> {
     return this.load()
-      .filter((n) => n.is_deleted === 0 && (!folderId || n.folder_id === folderId))
+      .filter(
+        (n) =>
+          n.is_deleted === 0 &&
+          (n.is_archived ?? 0) === 0 &&
+          (!folderId || n.folder_id === folderId)
+      )
       .sort((a, b) => {
         const pinDiff = (b.is_pinned === 1 ? 1 : 0) - (a.is_pinned === 1 ? 1 : 0);
         return pinDiff !== 0 ? pinDiff : b.updated_at.localeCompare(a.updated_at);
       })
+      .map((r) => this.toNote(r));
+  }
+
+  async getArchivedNotes(): Promise<Note[]> {
+    return this.load()
+      .filter((n) => n.is_deleted === 0 && n.is_archived === 1)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .map((r) => this.toNote(r));
   }
 
@@ -254,6 +350,7 @@ class NoteRepository {
       tags: JSON.stringify(input.tags ?? []),
       folder_id: input.folderId ?? ROOT_FOLDER_ID,
       is_pinned: input.isPinned ? 1 : 0,
+      is_archived: input.isArchived ? 1 : 0,
       created_at: now,
       updated_at: now,
       is_deleted: 0,
@@ -261,6 +358,7 @@ class NoteRepository {
     };
     rows.unshift(row);
     this.save(rows);
+    notifyLocalMutation();
     return this.toNote(row);
   }
 
@@ -286,6 +384,7 @@ class NoteRepository {
         tags: JSON.stringify(item.tags ?? []),
         folder_id: item.folderId ?? ROOT_FOLDER_ID,
         is_pinned: item.isPinned ? 1 : 0,
+        is_archived: item.isArchived ? 1 : 0,
         created_at: createdAt,
         updated_at: updatedAt,
         is_deleted: 0,
@@ -296,6 +395,7 @@ class NoteRepository {
     }
 
     this.save(rows);
+    notifyLocalMutation();
     return createdRows.map((r) => this.toNote(r));
   }
 
@@ -304,6 +404,8 @@ class NoteRepository {
     const idx = rows.findIndex((n) => n.id === id && n.is_deleted === 0);
     if (idx === -1) return null;
     const cur = rows[idx]!;
+    const baseUpdatedAt =
+      cur.is_synced === 1 ? (cur.base_updated_at ?? cur.updated_at) : cur.base_updated_at;
     const next: NoteRow = {
       ...cur,
       title: input.title ?? cur.title,
@@ -312,10 +414,15 @@ class NoteRepository {
       folder_id: input.folderId ?? cur.folder_id,
       is_pinned:
         input.isPinned !== undefined ? (input.isPinned ? 1 : 0) : (cur.is_pinned ?? 0),
+      is_archived:
+        input.isArchived !== undefined ? (input.isArchived ? 1 : 0) : (cur.is_archived ?? 0),
       updated_at: new Date().toISOString(),
+      base_updated_at: baseUpdatedAt,
+      is_synced: 0,
     };
     rows[idx] = next;
     this.save(rows);
+    notifyLocalMutation();
     return this.toNote(next);
   }
 
@@ -327,8 +434,18 @@ class NoteRepository {
     const rows = this.load();
     const idx = rows.findIndex((n) => n.id === id);
     if (idx === -1) return false;
-    rows[idx] = { ...rows[idx]!, is_deleted: 1, updated_at: new Date().toISOString() };
+    const cur = rows[idx]!;
+    const baseUpdatedAt =
+      cur.is_synced === 1 ? (cur.base_updated_at ?? cur.updated_at) : cur.base_updated_at;
+    rows[idx] = {
+      ...cur,
+      is_deleted: 1,
+      updated_at: new Date().toISOString(),
+      base_updated_at: baseUpdatedAt,
+      is_synced: 0,
+    };
     this.save(rows);
+    notifyLocalMutation();
     return true;
   }
 
@@ -336,14 +453,36 @@ class NoteRepository {
     if (folderIds.length === 0) return 0;
     const now = new Date().toISOString();
     let changed = 0;
+    let touchedArchived = false;
     const rows = this.load().map((n) => {
       if (n.is_deleted === 0 && folderIds.includes(n.folder_id)) {
+        const baseUpdatedAt =
+          n.is_synced === 1 ? (n.base_updated_at ?? n.updated_at) : n.base_updated_at;
+        if (n.is_archived === 1) {
+          touchedArchived = true;
+          return {
+            ...n,
+            folder_id: ROOT_FOLDER_ID,
+            updated_at: now,
+            base_updated_at: baseUpdatedAt,
+            is_synced: 0,
+          };
+        }
         changed += 1;
-        return { ...n, is_deleted: 1, updated_at: now };
+        return {
+          ...n,
+          is_deleted: 1,
+          updated_at: now,
+          base_updated_at: baseUpdatedAt,
+          is_synced: 0,
+        };
       }
       return n;
     });
-    this.save(rows);
+    if (changed > 0 || touchedArchived) {
+      this.save(rows);
+      notifyLocalMutation();
+    }
     return changed;
   }
 }
@@ -386,6 +525,15 @@ class FolderRepository {
     localStorage.setItem(FOLDERS_KEY, JSON.stringify(rows));
   }
 
+  getAllRowsRaw(): FolderRow[] {
+    return this.load();
+  }
+
+  replaceAllRowsRaw(rows: FolderRow[]): void {
+    localStorage.setItem(SEEDED_KEY, '1');
+    this.save(rows);
+  }
+
   async getAllFolders(): Promise<Folder[]> {
     const rows = this.load();
     if (!rows.some((f) => f.id === ROOT_FOLDER_ID)) {
@@ -398,6 +546,7 @@ class FolderRepository {
         is_deleted: 0,
         created_at: now,
         updated_at: now,
+        is_synced: 0,
       });
       this.save(rows);
     }
@@ -416,9 +565,11 @@ class FolderRepository {
       is_deleted: 0,
       created_at: now,
       updated_at: now,
+      is_synced: 0,
     };
     rows.push(row);
     this.save(rows);
+    notifyLocalMutation();
     return toFolder(row);
   }
 
@@ -429,8 +580,14 @@ class FolderRepository {
     const rows = this.load();
     const idx = rows.findIndex((f) => f.id === id && f.is_deleted === 0);
     if (idx === -1) return null;
-    rows[idx] = { ...rows[idx]!, label: trimmed, updated_at: new Date().toISOString() };
+    rows[idx] = {
+      ...rows[idx]!,
+      label: trimmed,
+      updated_at: new Date().toISOString(),
+      is_synced: 0,
+    };
     this.save(rows);
+    notifyLocalMutation();
     return toFolder(rows[idx]!);
   }
 
@@ -441,8 +598,14 @@ class FolderRepository {
     if (isInsideSubtree(live, targetParentId, id)) return false;
     const idx = rows.findIndex((f) => f.id === id);
     if (idx === -1) return false;
-    rows[idx] = { ...rows[idx]!, parent_id: targetParentId, updated_at: new Date().toISOString() };
+    rows[idx] = {
+      ...rows[idx]!,
+      parent_id: targetParentId,
+      updated_at: new Date().toISOString(),
+      is_synced: 0,
+    };
     this.save(rows);
+    notifyLocalMutation();
     return true;
   }
 
@@ -473,18 +636,19 @@ class FolderRepository {
     if (doomed.length === 0) return false;
     const now = new Date().toISOString();
     const rows = this.load().map((f) =>
-      doomed.includes(f.id) ? { ...f, is_deleted: 1, updated_at: now } : f
+      doomed.includes(f.id) ? { ...f, is_deleted: 1, updated_at: now, is_synced: 0 } : f
     );
     this.save(rows);
+    notifyLocalMutation();
     return true;
   }
 }
 
-function parsePriority(raw: unknown): EventPriority | null {
+export function parsePriority(raw: unknown): EventPriority | null {
   return EVENT_PRIORITIES.includes(raw as EventPriority) ? (raw as EventPriority) : null;
 }
 
-function normalizeDuration(raw: unknown): number {
+export function normalizeDuration(raw: unknown): number {
   const n = typeof raw === 'number' ? raw : Number(raw);
   if (!Number.isFinite(n)) return 60;
   return Math.min(24 * 60, Math.max(15, Math.round(n)));
@@ -505,6 +669,15 @@ class EventRepository {
 
   private save(rows: EventRow[]): void {
     localStorage.setItem(EVENTS_KEY, JSON.stringify(rows));
+  }
+
+  getAllRowsRaw(): EventRow[] {
+    return this.load();
+  }
+
+  replaceAllRowsRaw(rows: EventRow[]): void {
+    localStorage.setItem(SEEDED_KEY, '1');
+    this.save(rows);
   }
 
   private toEvent(row: EventRow): Event {
@@ -547,9 +720,11 @@ class EventRepository {
       is_deleted: 0,
       created_at: now,
       updated_at: now,
+      is_synced: 0,
     };
     rows.push(row);
     this.save(rows);
+    notifyLocalMutation();
     return this.toEvent(row);
   }
 
@@ -575,9 +750,11 @@ class EventRepository {
             : parsePriority(input.priority),
       is_pinned: input.isPinned !== undefined ? (input.isPinned ? 1 : 0) : cur.is_pinned,
       updated_at: new Date().toISOString(),
+      is_synced: 0,
     };
     rows[idx] = next;
     this.save(rows);
+    notifyLocalMutation();
     return this.toEvent(next);
   }
 
@@ -585,8 +762,14 @@ class EventRepository {
     const rows = this.load();
     const idx = rows.findIndex((e) => e.id === id);
     if (idx === -1) return false;
-    rows[idx] = { ...rows[idx]!, is_deleted: 1, updated_at: new Date().toISOString() };
+    rows[idx] = {
+      ...rows[idx]!,
+      is_deleted: 1,
+      updated_at: new Date().toISOString(),
+      is_synced: 0,
+    };
     this.save(rows);
+    notifyLocalMutation();
     return true;
   }
 }
@@ -614,13 +797,45 @@ class PrefsRepository {
     );
   }
 
+  getTimestamps(): Record<string, string> {
+    try {
+      const raw = localStorage.getItem(PREF_TIMESTAMPS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveTimestamps(map: Record<string, string>): void {
+    localStorage.setItem(PREF_TIMESTAMPS_KEY, JSON.stringify(map));
+  }
+
+  replaceAllRaw(prefs: Record<string, string>, timestamps: Record<string, string>): void {
+    this.save(prefs);
+    this.saveTimestamps(timestamps);
+  }
+
+  getPrefSync(key: string): string | undefined {
+    if (typeof localStorage === 'undefined') return undefined;
+    return this.load()[key];
+  }
+
   async getAll(): Promise<Record<string, string>> {
     return this.load();
   }
 
-  async setMany(entries: Record<string, string>): Promise<void> {
+  async setMany(entries: Record<string, string>, updatedAt?: string): Promise<void> {
     if (Object.keys(entries).length === 0) return;
+    const now = updatedAt ?? new Date().toISOString();
     this.save({ ...this.load(), ...entries });
+    const ts = this.getTimestamps();
+    for (const key of Object.keys(entries)) {
+      ts[key] = now;
+    }
+    this.saveTimestamps(ts);
+    notifyLocalMutation();
   }
 }
 
@@ -628,3 +843,4 @@ export const noteRepository = new NoteRepository();
 export const folderRepository = new FolderRepository();
 export const eventRepository = new EventRepository();
 export const prefsRepository = new PrefsRepository();
+

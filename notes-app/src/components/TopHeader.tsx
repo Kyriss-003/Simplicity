@@ -82,13 +82,13 @@ export function TopHeader({
   const greetingType = isMobile ? Typography.app.cardHeader : Typography.app.pageHeader;
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.background }]}>
-      <View style={styles.left}>
+    <View style={[styles.container, isMobile && styles.containerMobile, { backgroundColor: theme.background }]}>
+      <View style={[styles.left, isMobile && styles.leftMobile]}>
         {onBack ? (
           <AnimatedPressable
             onPress={onBack}
             containerStyle={styles.iconBtnContainer}
-            style={styles.iconBtn}
+            style={[styles.iconBtn, isMobile && styles.iconBtnMobile]}
             accessibilityLabel="Back"
             hitSlop={8}
           >
@@ -98,7 +98,7 @@ export function TopHeader({
           <AnimatedPressable
             onPress={onToggleSidebar}
             containerStyle={styles.iconBtnContainer}
-            style={styles.iconBtn}
+            style={[styles.iconBtn, isMobile && styles.iconBtnMobile]}
             accessibilityLabel="Open sidebar"
             hitSlop={8}
           >
@@ -143,18 +143,18 @@ export function TopHeader({
           the wordmark is there. With the greeting showing, the actions column
           was still claiming half the bar, squeezing the greeting into a third
           of it and clipping the name. */}
-      <View style={showGreeting ? styles.rightContent : styles.right}>
+      <View style={[showGreeting ? styles.rightContent : styles.right, isMobile && styles.rightMobile]}>
         {onToggleList ? (
           <AnimatedPressable
             onPress={onToggleList}
             containerStyle={styles.iconBtnContainer}
-            style={styles.iconBtn}
+            style={[styles.iconBtn, isMobile && styles.iconBtnCompact]}
             accessibilityLabel={isListCollapsed ? 'Show note list' : 'Hide note list'}
             hitSlop={8}
           >
             <MaterialCommunityIcons
               name={isListCollapsed ? 'chevron-double-right' : 'chevron-double-left'}
-              size={20}
+              size={isMobile ? 18 : 20}
               color={ink.text}
             />
           </AnimatedPressable>
@@ -165,12 +165,12 @@ export function TopHeader({
             ref={menuBtnRef}
             onPress={openMenu}
             containerStyle={styles.iconBtnContainer}
-            style={styles.iconBtn}
+            style={[styles.iconBtn, isMobile && styles.iconBtnCompact]}
             accessibilityRole="button"
             accessibilityLabel="Page menu"
             hitSlop={8}
           >
-            <Ionicons name="ellipsis-vertical" size={20} color={ink.text} />
+            <Ionicons name="ellipsis-vertical" size={isMobile ? 18 : 20} color={ink.text} />
           </AnimatedPressable>
         ) : null}
       </View>
@@ -200,22 +200,30 @@ const styles = StyleSheet.create({
     borderBottomWidth: 0,
     gap: 12,
   },
+  containerMobile: {
+    paddingHorizontal: 10,
+    gap: 6,
+  },
   left: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 },
+  leftMobile: { gap: 6 },
   /** Sits between two equal-flex columns so the title is truly centred. */
   center: { flexShrink: 0, alignItems: 'center', maxWidth: '60%' },
   rightContent: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: 8,
+    gap: 4,
     flexShrink: 0,
   },
   right: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: 8,
+    gap: 4,
     flex: 1,
+  },
+  rightMobile: {
+    gap: 2,
   },
   textWrap: {
     flex: 1,
@@ -252,5 +260,13 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
     borderWidth: 0,
     flexShrink: 0,
+  },
+  iconBtnMobile: {
+    width: 36,
+    height: 38,
+  },
+  iconBtnCompact: {
+    width: 34,
+    height: 36,
   },
 });

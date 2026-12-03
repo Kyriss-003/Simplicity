@@ -92,7 +92,15 @@ export function DayEventList({
               }}
             />
 
-            <span style={{ ...Typography.app.body, color: ink.textMuted, width: 72, flexShrink: 0 }}>
+            <span
+              style={{
+                ...Typography.app.body,
+                color: ink.textMuted,
+                width: 72,
+                flexShrink: 0,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
               {minutes === null ? '—' : timePreciseLabel(minutes)}
             </span>
 
@@ -119,6 +127,7 @@ export function DayEventList({
                 width: 64,
                 textAlign: 'right',
                 flexShrink: 0,
+                fontVariantNumeric: 'tabular-nums',
               }}
             >
               {durationLabel(ev.durationMinutes)}

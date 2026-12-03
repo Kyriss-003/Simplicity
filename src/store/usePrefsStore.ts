@@ -37,6 +37,7 @@ const KEY_TITLES = 'section_titles';
 const KEY_LIST_WIDTH = 'notes_list_width';
 const KEY_DISPLAY_NAME = 'display_name';
 const KEY_NOTES_LAYOUT = 'notes_layout';
+export const KEY_NOTE_ORDER = 'note_order';
 
 export type BehaviourKey = 'confirmDelete' | 'openNewNote';
 
@@ -61,8 +62,10 @@ export interface PrefsState {
   showSectionTitles: boolean;
   displayName: string;
   notesLayout: NotesLayout;
+  noteOrder: string[];
 
   initialize: () => Promise<void>;
+  refreshFromStorage: () => Promise<void>;
   setThemeName: (name: ThemeName) => void;
   setAccent: (name: AccentName) => void;
   setDisplayName: (name: string) => void;
@@ -78,6 +81,7 @@ export interface PrefsState {
   reorderSections: (from: number, to: number) => void;
   setBehaviour: (key: BehaviourKey, value: boolean) => void;
   setNotesLayout: (layout: NotesLayout) => void;
+  setNoteOrder: (order: string[]) => void;
   resetLayout: () => void;
 }
 
@@ -86,7 +90,7 @@ function write(entries: Record<string, string>): Promise<void> {
 }
 
 function parseThemeName(raw: string | undefined): ThemeName {
-  return THEME_NAMES.find((name) => name === raw) ?? 'Dark';
+  return THEME_NAMES.find((name) => name === raw) ?? 'Light';
 }
 
 const LEGACY_ACCENTS: Record<string, AccentName> = { Coral: 'Claude' };
@@ -168,9 +172,31 @@ function parseListWidth(raw: string | undefined): number {
   return Number.isFinite(parsed) ? clampListWidth(parsed) : LIST_WIDTH_DEFAULT;
 }
 
+export function parseNoteOrder(raw: string | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === 'string') {
+        const trimmed = item.trim();
+        if (trimmed && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          out.push(trimmed);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export const usePrefsStore = create<PrefsState>((set, get) => ({
   ready: false,
-  themeName: 'Dark',
+  themeName: 'Light',
   accent: 'Claude',
   layout: { ...DEFAULT_LAYOUT },
   order: [...DEFAULT_ORDER],
@@ -182,10 +208,15 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
   showSectionTitles: true,
   displayName: '',
   notesLayout: 'left',
+  noteOrder: [],
   ...DEFAULT_BEHAVIOUR,
 
   initialize: async () => {
     if (get().ready) return;
+    await get().refreshFromStorage();
+  },
+
+  refreshFromStorage: async () => {
     try {
       const stored = await prefsRepository.getAll();
       set({
@@ -201,6 +232,7 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
         showSectionTitles: stored[KEY_TITLES] !== 'false',
         displayName: stored[KEY_DISPLAY_NAME] ?? '',
         notesLayout: NOTES_LAYOUTS.find((l) => l === stored[KEY_NOTES_LAYOUT]) ?? 'left',
+        noteOrder: parseNoteOrder(stored[KEY_NOTE_ORDER]),
         ...parseBehaviour(stored[KEY_GENERAL]),
         ready: true,
       });
@@ -287,6 +319,20 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
   setNotesLayout: (layout) => {
     set({ notesLayout: layout });
     void write({ [KEY_NOTES_LAYOUT]: layout });
+  },
+
+  setNoteOrder: (order) => {
+    const seen = new Set<string>();
+    const deduped: string[] = [];
+    for (const id of order) {
+      const trimmed = id.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        deduped.push(trimmed);
+      }
+    }
+    set({ noteOrder: deduped });
+    void write({ [KEY_NOTE_ORDER]: JSON.stringify(deduped) });
   },
 
   resetLayout: () => {

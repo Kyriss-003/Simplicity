@@ -5,9 +5,11 @@ import {
   type TemplateCategory,
   type TemplateUpdateInput,
 } from '../types';
+import { notifyLocalMutation } from './storage';
 
 const TEMPLATES_KEY = 'simplicity_templates_v1';
 const TEMPLATES_SEEDED_KEY = 'simplicity_templates_seeded_v1';
+const TEMPLATES_TOMBSTONES_KEY = 'simplicity_template_tombstones_v1';
 
 export interface TemplatePlaceholder {
   key: string;
@@ -376,6 +378,34 @@ class TemplateRepository {
     localStorage.setItem(TEMPLATES_KEY, JSON.stringify(list));
   }
 
+  getTombstones(): Record<string, string> {
+    if (typeof localStorage === 'undefined') return {};
+    try {
+      const raw = localStorage.getItem(TEMPLATES_TOMBSTONES_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveTombstones(map: Record<string, string>): void {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(TEMPLATES_TOMBSTONES_KEY, JSON.stringify(map));
+  }
+
+  getAllRaw(): NoteTemplate[] {
+    return this.load();
+  }
+
+  replaceAllRaw(list: NoteTemplate[], tombstones?: Record<string, string>): void {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(TEMPLATES_SEEDED_KEY, '1');
+    this.save(list);
+    if (tombstones) this.saveTombstones(tombstones);
+  }
+
   async getAllTemplates(): Promise<NoteTemplate[]> {
     return this.load();
   }
@@ -396,6 +426,12 @@ class TemplateRepository {
     };
     const next = [created, ...list];
     this.save(next);
+    const tombstones = this.getTombstones();
+    if (created.id in tombstones) {
+      delete tombstones[created.id];
+      this.saveTombstones(tombstones);
+    }
+    notifyLocalMutation();
     return created;
   }
 
@@ -418,6 +454,7 @@ class TemplateRepository {
     };
     list[idx] = updated;
     this.save(list);
+    notifyLocalMutation();
     return updated;
   }
 
@@ -426,15 +463,27 @@ class TemplateRepository {
     const next = list.filter((t) => t.id !== id);
     if (next.length === list.length) return false;
     this.save(next);
+    const tombstones = this.getTombstones();
+    tombstones[id] = new Date().toISOString();
+    this.saveTombstones(tombstones);
+    notifyLocalMutation();
     return true;
   }
 
   async resetBuiltIns(): Promise<NoteTemplate[]> {
     const list = this.load();
+    const now = new Date().toISOString();
     const customOnly = list.filter((t) => !t.isBuiltIn);
     const starterIds = new Set(STARTER_TEMPLATES.map((t) => t.id));
-    const merged = [...customOnly.filter((t) => !starterIds.has(t.id)), ...STARTER_TEMPLATES];
+    const refreshedStarters = STARTER_TEMPLATES.map((t) => ({ ...t, updatedAt: now }));
+    const merged = [...customOnly.filter((t) => !starterIds.has(t.id)), ...refreshedStarters];
     this.save(merged);
+    const tombstones = this.getTombstones();
+    for (const sid of starterIds) {
+      delete tombstones[sid];
+    }
+    this.saveTombstones(tombstones);
+    notifyLocalMutation();
     return merged;
   }
 }

@@ -15,9 +15,10 @@ export function Card({
       style={{
         backgroundColor: theme.surface,
         borderRadius: Radius.card,
+        border: `1px solid ${theme.border}`,
         padding: 16,
-        boxShadow: `0 2px 12px ${theme.cardShadow}`,
-        transition: 'background-color 150ms ease, box-shadow 150ms ease',
+        boxShadow: `0 1px 4px ${theme.cardShadow}`,
+        transition: 'background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease',
         ...style,
       }}
     >
